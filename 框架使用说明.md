@@ -16,8 +16,11 @@
 | Actor / UiActor | 将预制体封装成可管理的业务对象 |
 | UiManager | UI 根节点、窗口打开关闭、层级和提示接入 |
 | 配置表工具 | 从 XLSX 生成 C# 类型、零反射查询代码及运行时数据 |
-| GameNet | WebSocket / TCP / KCP 双通道传输、消息、房间、RPC、对象同步及语音 |
+| GameNet | WebSocket / TCP / KCP 双通道传输、Steam 传输预留、消息、房间、RPC、对象同步、网络质量监控及语音 |
 | Pathfinding | 跨平台 2D/3D 地面与飞行通用寻路（非 Web 多线程 Burst Job，WebGL 主线程分帧） |
+| Video | 跨平台视频播放组件（Windows / Android 优先 LibVLC，WebGL 等平台自动回退 Unity VideoPlayer） |
+| 资源优化面板 | 可视化扫描纹理、音频、模型、预制体/材质与大文件，支持筛选与批量自动修复 |
+| Steam 集成与打包上传 | Steamworks.NET 运行时、Steam 联机传输预留，以及一体化打包、SteamCMD 账号验证与上传面板 |
 | 编辑器发布工具 | 客户端基线检查、热更新 DLL 和资源发布 |
 
 当前资源后端是 **YooAsset**。`ABMrg` 名称作为原调用入口保留，并不表示仍在使用 Addressables。Game 项目中的旧 Addressables 包、配置及扩展已移除。
@@ -33,14 +36,20 @@ Assets/FrameWork/
 │  ├─ Ui/                           # UI 预制体
 │  ├─ Scene/                        # 业务场景（Game 项目使用）
 │  └─ Xlsx/                         # 生成的配置表数据
-├─ Editor/                          # 生成代码、收集资源和发布工具
+├─ Editor/                          # 生成代码、资源收集/优化、Steam 打包上传、视频构建与发布工具
+│  ├─ AssetOptimizer/               # 资源优化面板
+│  ├─ SteamDeploy/                  # Steam 打包、账号验证与上传面板
+│  ├─ Video/                        # 视频播放器 Inspector 与 LibVLC 打包后处理
+│  └─ NetRpcWeaver/                 # NetRPC IL 后处理
 ├─ Generated/HybridCLR/             # 生成的 link.xml、AOT 泛型引用等
 ├─ Networking/Protocol/             # 共享网络协议
-├─ Plugins/                         # 框架依赖；Game 中部分插件保留原目录
+├─ Plugins/                         # 框架依赖（YooAsset、HybridCLR、Pathfinding、LibVLC、Steamworks.NET 等）
 ├─ Resources/                       # 安装包内的启动和资源系统配置
 │  ├─ FrameworkBootSettings.asset
 │  └─ YooResourceSettings.asset
-├─ Scenes/Boot.unity                # 安装包启动场景
+├─ Scenes/
+│  ├─ Boot.unity                    # 安装包启动场景
+│  └─ TestVideo.unity               # 视频播放器示例场景
 ├─ Scripts/
 │  ├─ GameEntry.cs                  # 热更新业务入口
 │  ├─ PrefabScript/                 # 预制体生成代码与业务扩展
@@ -54,7 +63,8 @@ Assets/FrameWork/
 │  ├─ Base/                         # Actor、UiActor 等
 │  ├─ UiTool/                       # UI 管理
 │  ├─ ObjectPool/                   # 对象池
-│  └─ Net/                          # 网络运行时（Transport、Network、RPC）
+│  ├─ Video/                        # 跨平台视频播放器（FrameworkVideoPlayer、LibVlcRuntime）
+│  └─ Net/                          # 网络运行时（Transport、Network、RPC、质量监控、Steam 传输）
 ├─ Xlsx/                            # XLSX 源表格
 └─ YooAssetSettings/                # 资源收集配置
 ```
@@ -148,7 +158,10 @@ Game 项目的入口保留了游戏接入逻辑，启动顺序为 `Boot → HotU
 
 位置：`Assets/FrameWork/Asset/Base/ConfigData.asset`，通过 YooAsset 加载。
 
-当前类型包含业务版本 `versions`、服务端兼容版本 `serverVersion`、正式服地址 `serverIp` 和调试服地址 `debugServerIp`。
+当前类型包含：
+
+- 基础配置：业务版本 `versions`、服务端兼容版本 `serverVersion`、正式服 WebSocket 地址 `serverIp`、调试服 WebSocket 地址 `debugServerIp`。
+- 原生平台传输配置（WebGL / 微信小游戏自动使用 WebSocket）：`nativeTransportMode`（支持 `TcpAndKcp`、`Tcp`、`Kcp`、`WebSocket`、`Steam`）、`tcpPort`、`kcpPort`，以及可选的显式地址 `tcpServerIp`、`debugTcpServerIp`、`kcpServerIp`、`debugKcpServerIp`、`steamTargetAddress`。留空时原生 TCP/KCP 地址会自动从正式/调试服地址提取主机并拼接对应端口。
 
 业务入口应先执行：
 
@@ -286,7 +299,7 @@ await FrameWork.Tool.LoadAllXlsx();
 
 ## 10. 网络接入
 
-连接入口是 `FrameWork.Net.GameNet`，配置初始化完成后可按业务需要调用 `Connect()`、`Connect(address)` 或原生双通道 `ConnectTcpAndKcp(tcpAddress, kcpAddress)`（WebGL 自动回退为 WebSocket）。断开使用 `Disconnect()`。
+连接入口是 `FrameWork.Net.GameNet`，配置初始化完成后可按业务需要调用 `Connect()`、`Connect(address)`、原生双通道 `ConnectTcpAndKcp(tcpAddress, kcpAddress)`（WebGL 自动回退为 WebSocket）或 Steam 传输 `ConnectSteam(hostSteamId)` / `ConnectSteam(steamAddress)`。前后台恢复可调用 `ReconnectAfterResume()`，断开使用 `Disconnect()`。
 
 主要组件：
 
@@ -296,10 +309,13 @@ await FrameWork.Tool.LoadAllXlsx();
 | NetworkManager | 网络对象创建、注册、集中 Tick 驱动与回收 |
 | NetworkIdentity | 网络对象及控制权身份 |
 | NetworkBehaviour | 网络行为基类 |
-| NetworkTransform | 位置等变换同步 |
+| NetworkTransform | 位置等变换同步（含紧凑编解码与快照时间轴插值） |
 | NetworkAnimator / NetworkSpineAnimator | 动画同步 |
 | NetworkSyncVars / SyncVar | 同步变量 |
 | NetworkVoiceManager | 语音采集、编码和播放 |
+| NetworkQualityMonitor | 全局网络质量监控与 NTP 风格服务端时钟同步，按 RTT 与队列状态动态输出 AI 降频倍率与快照额外缓冲 |
+| SteamNetTransport / ISteamLobbyService | Steam 网络传输层（`steam://<HostSteamId>`）与大厅服务接口，通过 `SteamNetTransport.RegisterBackendFactory(...)` 注入 SDK 后端 |
+| NetTransportRegistry | 网络传输层注册与选择管理 |
 
 `ClientRpc` 用于房间对象 RPC。被标记的方法必须返回 void，参数类型应在当前 RPC 分发器支持范围内；编译后的 `NetRpcILPostProcessor` Weaver 自动注入发送逻辑。`IncludeSender=false` 为本端先执行、转发给其他端；true 为本端也等待服务端回包执行。
 
@@ -307,9 +323,42 @@ await FrameWork.Tool.LoadAllXlsx();
 
 Game 项目的 GameEntry 已配置这些业务钩子。不要使用独立框架的示例入口直接覆盖它。协议及服务端有变更时，需要另外确认客户端、服务端版本兼容；同步 Unity 框架不等于同步服务端。
 
-## 11. 打包与发布
+## 11. 跨平台视频播放
 
-### 11.1 首次发布或原生客户端变更
+视频播放模块位于 `Assets/FrameWork/Tool/Video`，核心组件为 `FrameWork.Video.FrameworkVideoPlayer`（示例场景见 `Assets/FrameWork/Scenes/TestVideo.unity`）：
+
+- **后端自动切换**：Windows / Windows Editor / Android 默认优先使用免费 LGPL 的 `LibVLC`（三缓冲零拷贝帧上传，支持全格式、流畅 Seek 以及 `http(s)://`、`rtsp://`、`rtmp://` 等网络流）；WebGL / 微信小游戏及其他平台自动无缝回退到 Unity 内置 `VideoPlayer`。
+- **显示目标**：支持绑定 UI `RawImage` 或 3D `Renderer`（可二选一或同时绑定），自带自定义 Inspector（`FrameworkVideoPlayerEditor`）支持编辑模式下直接在面板内预览播放。
+- **常用接口**：`Play(source, isLoop)`、`Pause()`、`Resume()`、`Stop()`、`Seek(normalizedProgress)`、`SetTimeMs(timeMs)`、`SetVolume(value01)`、`SetMute(isMuted)`、`SetPlaybackRate(rate)`、`SetLoop(isLoop)`，支持绝对路径、`StreamingAssets` 相对路径与网络流地址；提供 `OnPrepared`、`OnCompleted`、`OnLoopPointReached`、`OnSeekCompleted`、`OnTimeChanged`、`OnBuffering`、`OnError` 事件。
+- **启动预热**：建议在启动或登录界面调用 `LibVlcRuntime.PrewarmInBackground()` 或 `await LibVlcRuntime.PrewarmAsync()`，消除首次播放视频时的主线程卡顿。
+- **打包集成**：`LibVlcBuildProcessor` 在 Windows 64 位构建完成后会自动将 `Assets/FrameWork/Plugins/LibVLC/Native~/win-x64` 与 LGPL 声明复制到 `<Build>_Data/LibVLC/win-x64/`，不污染 WebGL / 微信小游戏包体；Android 直接通过 `libvlc-all-3.7.8.aar` 打包。
+
+## 12. 编辑器辅助与 Steam 打包上传
+
+### 12.1 资源优化面板
+
+菜单入口：`FrameWork/资源优化面板`（源码位于 `Assets/FrameWork/Editor/AssetOptimizer`）。
+
+- **扫描范围**：默认扫描 `Assets/FrameWork/Asset`（支持自定义根目录与排除目录，设置自动持久化）。
+- **检查类别**：
+  - **纹理**：Read/Write 开启、UI 纹理开启 MipMap、超限 MaxSize、未压缩、无用 Alpha 通道、非 2 次幂（NPOT）。
+  - **音频**：长/中/短音频加载方式（Streaming / CompressedInMemory / DecompressOnLoad）、长音频 PCM 压缩、Force To Mono。
+  - **模型**：Read/Write 开启、网格压缩、导入多余相机/灯光、网格优化、动画压缩。
+  - **预制体与材质**：Missing Script、无用 `RaycastTarget`、材质残留废弃属性。
+  - **大文件**：超过阈值（默认 5 MB）的资源文件预警。
+- **处理能力**：支持按分类、严重级别、仅看可自动修复、关键词筛选与分页浏览，并支持单条或批量一键自动修复。
+
+### 12.2 Steam 打包上传面板
+
+菜单入口：`FrameWork/Steam 打包上传面板`（源码位于 `Assets/FrameWork/Editor/SteamDeploy`）。
+
+- **配置管理**：配置保存在 `ProjectSettings/SteamDeployConfig.json`（首次加载会自动读取根目录 `steam_appid.txt` 作为默认 AppID）；支持 Windows 64-bit、Linux 64-bit、macOS 目标平台，默认构建输出到 `Builds/Steam/v<版本>_<时间戳>/` 并写入 `steam_build_meta.json`，支持排除规则（默认排除 `*.pdb`、`*_BurstDebugInformation_DoNotShip*` 等调试目录）。
+- **SteamCMD 账号验证**：支持配置 `steamcmd.exe` 路径与开发者账号，直接在面板中填入密码或 Steam Guard 验证码执行账号验证，也支持点击「弹窗登录」完成首次交互授权。
+- **打包与上传**：支持单独打包、从历史构建列表中选择指定版本生成 VDF 并上传到指定 Branch，或一键打包并上传，实时输出脱敏后的 SteamCMD 日志。
+
+## 13. 打包与发布
+
+### 13.1 首次发布或原生客户端变更
 
 1. 切换正确的平台、环境和 SDK 配置。
 2. 检查服务器地址、资源 URL、包名及启动入口。
@@ -322,7 +371,7 @@ Game 项目的 GameEntry 已配置这些业务钩子。不要使用独立框架�
 
 **准备客户端基线并不等于已经生成并发布最终安装包。** 构建过程中应先处理 Console 中最早的错误，不要只看后续 DLL 缺失提示。
 
-### 11.2 基线兼容的热更新
+### 13.2 基线兼容的热更新
 
 业务或资源修改后执行 `FrameWork/发布/发布热更新版本（DLL 和资源）`。工具会检查客户端基线、重新编译和复制热更新 DLL，并构建发布资源。
 
@@ -336,7 +385,7 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 
 生成本地 Publish 目录不代表已经上传 CDN。部署时应保持目录结构，并使配置中的远端 URL 指向实际资源目录。旧 Addressables 的 catalog 和 bundle 不能直接用作 YooAsset 发布资源。
 
-### 11.3 哪些修改需要新客户端
+### 13.3 哪些修改需要新客户端
 
 | 修改 | 处理方式 |
 | --- | --- |
@@ -346,7 +395,7 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 | 新平台或不同客户端版本的 AOT 元数据 | 使用对应平台和对应基线重新生成 |
 | 引入原生接口、调整插件程序集边界 | 单独确认兼容性，不默认当作纯业务热更 |
 
-## 12. 验证与常见问题
+## 14. 验证与常见问题
 
 可执行 `FrameWork/验证/检查热更新边界`，检查启动壳、业务程序集依赖及启动场景。Game 项目另有 `FrameWork/验证/编译当前平台 Player 脚本` 工具。
 
@@ -365,7 +414,7 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 | 发布提示客户端输入已变化 | 重新准备客户端基线，不要直接沿用旧 AOT 元数据 |
 | 修改框架后游戏画面没有变化 | 程序集、异步初始化、资源和发布检查等底层更新不会自动改变业务界面 |
 
-## 13. 维护约定
+## 15. 维护约定
 
 - 修改生成代码前区分自动生成部分与手写 partial 文件。
 - 配置表数据、生成代码和对应 DLL 应保持版本一致。
@@ -376,8 +425,10 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 
 Game 项目的历史迁移说明见根目录 `FRAMEWORK_MIGRATION.md`，最近一次同步说明见 `FRAMEWORK_SYNC_20261028.md`。当前程序集结构以本文及最新源码为准。
 
-## 14. 编辑器依赖与代码生成
+## 16. 编辑器依赖与原生插件
 
 - **编辑器依赖** 中，Odin（`Sirenix`）和 `NodeGraphProcessor` 位于 `Assets/FrameWork/Plugins`。复制模块时保留相应插件目录及其 `.meta`。
 - **NetRPC 代码生成** 通过 `Packages/manifest.json` 声明的 `com.unity.nuget.mono-cecil` 获取 Mono.Cecil。同步框架后若 `Unity.NetRpc.CodeGen` 找不到 Mono.Cecil，检查该包是否已解析。
 - **寻路模块 (`FrameWork.Pathfinding`)** 位于 `Assets/FrameWork/Plugins/Pathfinding`，属于 AOT 程序集并由 `HotUpdate.asmdef` 引用，依赖 `com.unity.burst`、`com.unity.collections`、`com.unity.mathematics`。详细 API 与基准测试入口见 `Assets/FrameWork/Plugins/Pathfinding/README.md`。
+- **视频原生库 (`LibVLC`)** 位于 `Assets/FrameWork/Plugins/LibVLC`（LGPL 许可，含 `Managed/LibVLCSharp.dll`、Windows `Native~/win-x64`、Android `libvlc-all-3.7.8.aar`），属于 AOT/原生依赖，新增或升级需重新准备客户端基线并构建安装包。
+- **Steamworks.NET** 位于 `Assets/FrameWork/Plugins/com.rlabrecque.steamworks.net`，拥有独立 Runtime/Editor 程序集，属于 AOT 原生依赖；根目录 `steam_appid.txt` 供本地调试及 Steam 打包面板读取。

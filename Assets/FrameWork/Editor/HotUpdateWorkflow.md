@@ -4,7 +4,7 @@
 
 - `FrameWork.Bootstrap`：安装包中的固定启动壳，包括启动器、资源初始化/下载、AOT 元数据和 DLL 加载，以及启动进度界面。只能引用 AOT 程序集。
 - `HotUpdate`：唯一的项目业务热更新程序集，定义文件位于 `Assets/FrameWork/HotUpdate.asmdef`。同时包含 Tool 下的 UI、网络、对象池、公共业务与 Scripts 下的游戏代码；不再分为 FrameWork.Runtime 与 HotUpdate 两份 DLL。Bootstrap、Editor 和自带 asmdef 的第三方目录仍由各自程序集管理。
-- Unity、UniTask、YooAsset、HybridCLR、已有独立程序集的第三方库和平台 SDK 仍为 AOT。其原生代码与启动依赖不能通过业务 DLL 替换。
+- Unity、UniTask、YooAsset、HybridCLR、Pathfinding、LibVLC、Steamworks.NET 等已有独立程序集或原生库的第三方插件与平台 SDK 仍为 AOT。其原生代码与启动依赖不能通过业务 DLL 替换。
 
 ## 第一次迁移
 
