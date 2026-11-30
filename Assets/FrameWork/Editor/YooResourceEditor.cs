@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using HybridCLR.Settings;
 using UnityEditor;
 using UnityEngine;
 using YooAsset;
@@ -85,7 +86,9 @@ namespace FrameWork.Editor
         private static bool SynchronizeCollectors(BundleCollectorGroup group)
         {
             bool changed = false;
+            bool hybridClrEnabled = HybridCLRSettings.instance.enable;
             string root = ABEditor.abAssetPath.TrimEnd('/');
+            string dllRoot = root + "/Dll";
             // 按 GUID 跟随重命名/移动，保留已有打包规则和标签；删除失效引用。
             foreach (var collector in group.Collectors.ToArray())
             {
@@ -94,7 +97,8 @@ namespace FrameWork.Editor
                 string path = string.IsNullOrEmpty(collector.CollectorGUID) ? string.Empty
                     : AssetDatabase.GUIDToAssetPath(collector.CollectorGUID);
                 if (string.IsNullOrEmpty(path)) path = collector.CollectPath;
-                if (!path.StartsWith(root + "/", StringComparison.Ordinal) ||
+                bool excludedDll = !hybridClrEnabled && (path == dllRoot || path.StartsWith(dllRoot + "/", StringComparison.Ordinal));
+                if (excludedDll || !path.StartsWith(root + "/", StringComparison.Ordinal) ||
                     (!AssetDatabase.IsValidFolder(path) && !File.Exists(path)))
                 {
                     BundleCollectorSettingData.RemoveCollector(group, collector);
@@ -115,9 +119,10 @@ namespace FrameWork.Editor
                 string path = directory.Replace('\\', '/');
                 if (path.EndsWith("~", StringComparison.Ordinal)) continue;
                 if (!AssetDatabase.IsValidFolder(path)) continue;
+                string folder = Path.GetFileName(path);
+                if (!hybridClrEnabled && string.Equals(folder, "Dll", StringComparison.Ordinal)) continue;
                 if (group.Collectors.Any(x => x.CollectPath == path ||
                     x.CollectPath.StartsWith(path + "/", StringComparison.Ordinal))) continue;
-                string folder = Path.GetFileName(path);
                 bool startup = folder == "Dll" || folder == "Ui" || folder == "Xlsx" || folder == "Base";
                 BundleCollectorSettingData.CreateCollector(group, new BundleCollector {
                     CollectPath = path,

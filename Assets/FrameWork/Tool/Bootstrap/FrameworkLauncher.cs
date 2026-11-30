@@ -118,45 +118,64 @@ namespace FrameWork
                 await ABMrg.Init();
                 if (settings.downloadBeforeStart)
                     await ABMrg.DownloadByTagAsync("startup", p => ReportProgress(p * 0.7f, "Downloading resources", "下载基础资源更新"));
-                ReportProgress(0.7f, "Preparing game runtime", "补充 AOT 元数据");
+                Assembly entryAssembly = FindLoadedAssembly(settings.entryAssembly);
+                bool useHybridCLR = ShouldUseHybridCLR(settings, entryAssembly, forceLoadDll);
+                Debug.Log($"[Startup] HybridCLR code hot-update {(useHybridCLR ? "ENABLED" : "DISABLED (AOT)")}");
+
+                if (useHybridCLR)
+                {
+                    ReportProgress(0.7f, "Preparing game runtime", "补充 AOT 元数据");
 #if ENABLE_IL2CPP && !UNITY_EDITOR
-                foreach (string dll in settings.aotMetadataDlls)
-                {
-                    var asset = await ABMrg.LoadAsync<TextAsset>(dll);
-                    try
+                    if (settings.aotMetadataDlls != null)
                     {
-                        var code = RuntimeApi.LoadMetadataForAOTAssembly(asset.bytes, HomologousImageMode.SuperSet);
-                        if (code != LoadImageErrorCode.OK && code != LoadImageErrorCode.HOMOLOGOUS_ASSEMBLY_HAS_LOADED)
-                            throw new InvalidOperationException($"AOT 元数据加载失败：{dll} / {code}");
+                        foreach (string dll in settings.aotMetadataDlls)
+                        {
+                            var asset = await ABMrg.LoadAsync<TextAsset>(dll);
+                            try
+                            {
+                                var code = RuntimeApi.LoadMetadataForAOTAssembly(asset.bytes, HomologousImageMode.SuperSet);
+                                if (code != LoadImageErrorCode.OK && code != LoadImageErrorCode.HOMOLOGOUS_ASSEMBLY_HAS_LOADED)
+                                    throw new InvalidOperationException($"AOT 元数据加载失败：{dll} / {code}");
+                            }
+                            finally { ABMrg.ReleaseAsset<TextAsset>(dll); }
+                        }
                     }
-                    finally { ABMrg.ReleaseAsset<TextAsset>(dll); }
-                }
 #endif
-                ReportProgress(0.8f, "Loading game code", "加载热更新程序集");
-                Assembly entryAssembly = null;
-                var loadedAssemblies = new List<Assembly>();
-                foreach (string dll in settings.hotUpdateDlls)
-                {
-                    Assembly assembly = null;
+                    ReportProgress(0.8f, "Loading game code", "加载热更新程序集");
+                    entryAssembly = null;
+                    var loadedAssemblies = new List<Assembly>();
+                    if (settings.hotUpdateDlls != null)
+                    {
+                        foreach (string dll in settings.hotUpdateDlls)
+                        {
+                            Assembly assembly = null;
 #if UNITY_EDITOR
-                    if (settings.useEditorAssemblies && !forceLoadDll)
-                        assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(
-                            a => new AssemblyName(a.FullName).Name == System.IO.Path.GetFileNameWithoutExtension(dll));
+                            if (settings.useEditorAssemblies && !forceLoadDll)
+                                assembly = FindLoadedAssembly(System.IO.Path.GetFileNameWithoutExtension(dll));
 #endif
-                    if (assembly == null)
-                    {
-                        var asset = await ABMrg.LoadAsync<TextAsset>(dll);
-                        try { assembly = Assembly.Load(asset.bytes); }
-                        finally { ABMrg.ReleaseAsset<TextAsset>(dll); }
+                            if (assembly == null)
+                            {
+                                var asset = await ABMrg.LoadAsync<TextAsset>(dll);
+                                try { assembly = Assembly.Load(asset.bytes); }
+                                finally { ABMrg.ReleaseAsset<TextAsset>(dll); }
+                            }
+                            if (new AssemblyName(assembly.FullName).Name == settings.entryAssembly) entryAssembly = assembly;
+                            loadedAssemblies.Add(assembly);
+                        }
                     }
-                    if (new AssemblyName(assembly.FullName).Name == settings.entryAssembly) entryAssembly = assembly;
-                    loadedAssemblies.Add(assembly);
-                }
 #if !UNITY_EDITOR
-                // 动态加载 DLL 后 Unity 不会自动执行这些启动回调，需在业务入口前补齐。
-                InitializeHotUpdateAssemblies(loadedAssemblies);
+                    // 动态加载 DLL 后 Unity 不会自动执行这些启动回调，需在业务入口前补齐。
+                    InitializeHotUpdateAssemblies(loadedAssemblies);
 #endif
-                var type = entryAssembly?.GetType(settings.entryType, true);
+                }
+                else
+                {
+                    ReportProgress(0.8f, "Loading game code", "使用内置程序集");
+                }
+
+                if (entryAssembly == null)
+                    throw new InvalidOperationException($"找不到入口程序集：{settings.entryAssembly}");
+                var type = entryAssembly.GetType(settings.entryType, true);
                 var method = type?.GetMethod(settings.entryMethod, BindingFlags.Public | BindingFlags.Static,
                     null, Type.EmptyTypes, null);
                 if (method == null) throw new MissingMethodException($"找不到热更新入口 {settings.entryType}.{settings.entryMethod}()");
@@ -186,6 +205,39 @@ namespace FrameWork
 
         [Preserve]
         public static void MarkHotUpdateStarted() => HotUpdateStarted = true;
+
+        private static Assembly FindLoadedAssembly(string assemblyName)
+        {
+            if (string.IsNullOrEmpty(assemblyName)) return null;
+            return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(
+                a => string.Equals(a.GetName().Name, assemblyName, StringComparison.Ordinal));
+        }
+
+        private static bool ShouldUseHybridCLR(FrameworkBootSettings settings, Assembly loadedEntryAssembly, bool forceLoadDll)
+        {
+#if UNITY_EDITOR
+            if (!IsHybridCLREnabledInEditor())
+                return false;
+            return forceLoadDll || !settings.useEditorAssemblies || loadedEntryAssembly == null;
+#else
+            // 未开启 HybridCLR 时，入口程序集（如 HotUpdate）已随主包 AOT 编译并加载到 AppDomain 中；
+            // 开启 HybridCLR 时，入口程序集在构建阶段会被剔除，此处为 null，需走 AOT 元数据补充 + 热更 DLL 加载流程。
+            return loadedEntryAssembly == null;
+#endif
+        }
+
+#if UNITY_EDITOR
+        private static bool IsHybridCLREnabledInEditor()
+        {
+            var settingsType = Type.GetType("HybridCLR.Settings.HybridCLRSettings, HybridCLR.Editor");
+            if (settingsType == null) return false;
+            var instanceProp = settingsType.GetProperty("instance", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy);
+            var instance = instanceProp?.GetValue(null);
+            if (instance == null) return false;
+            var enableField = settingsType.GetField("enable", BindingFlags.Public | BindingFlags.Instance);
+            return enableField != null && enableField.GetValue(instance) is bool enabled && enabled;
+        }
+#endif
 
         private static void InitializeHotUpdateAssemblies(IEnumerable<Assembly> assemblies)
         {

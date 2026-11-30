@@ -142,6 +142,22 @@ namespace FrameWork.Editor
 
         private static void QueuePreparation(bool batch, bool force = false)
         {
+            if (!HybridCLRSettings.instance.enable)
+            {
+                // 未开启 HybridCLR：不安装解释器、不生成 AOT、不重新打开 HybridCLR，直接换 ID 并构建发布资源。
+                Debug.Log("[客户端基线] HybridCLR 未开启，走无热更流程：新客户端 ID + 构建发布 YooAsset 资源。");
+                try
+                {
+                    FrameworkReleaseEditor.RegenerateClientBuildId();
+                    if (batch) EditorApplication.Exit(0);
+                }
+                catch (Exception error)
+                {
+                    Debug.LogException(error);
+                    if (batch) EditorApplication.Exit(1);
+                }
+                return;
+            }
             if (SessionState.GetString(PrepareStage, "") != "")
                 throw new InvalidOperationException("客户端基线正在准备中，请等待完成。");
             FrameworkSetup.Setup();

@@ -11,7 +11,8 @@
     "spine-unity",
     "FrameWork.Pathfinding",
     "Unity.TextMeshPro",
-    "UnityEngine.UI"
+    "UnityEngine.UI",
+    "Obfuz.Runtime"
   ],
   "autoReferenced": false,
   "allowUnsafeCode": true

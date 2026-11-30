@@ -4,9 +4,12 @@ using UnityEngine;
 
 namespace HotUpdate
 {
-    /// <summary>热更新业务入口；此程序集不会作为 AOT 代码放进正式安装包。</summary>
+    /// <summary>游戏业务入口，可由内置 AOT 代码或热更新程序集调用。</summary>
+    [Obfuz.ObfuzIgnore]
+    [UnityEngine.Scripting.Preserve]
     public static class GameEntry
     {
+        [UnityEngine.Scripting.Preserve]
         public static async UniTask Start()
         {
             await Config.InitializeAsync();

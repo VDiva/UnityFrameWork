@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<obfuz>
+  <assembly name="HotUpdate">
+    <!-- Protobuf descriptors look up generated properties by name. -->
+    <type name="GameData.*" classType="class" obName="0" applyToMembers="property"
+          applyToNestedTypes="1" />
+    <type name="*" classType="enum" obName="0" applyToMembers="field"
+          applyToNestedTypes="0" />
+    <!-- Spreadsheet columns are bound by field name. -->
+    <type name="Xlsx.*" obName="0" applyToMembers="field" applyToNestedTypes="0" />
+    <!-- NetRPC and SyncVar use stable type and member names for dispatch. -->
+    <type name="*" inherit="FrameWork.Net.Network.NetworkBehaviour"
+          obName="0" applyToMembers="method,field" applyToNestedTypes="0" />
+    <type name="FrameWork.Net.Network.NetworkIdentity"
+          obName="0" applyToMembers="method" applyToNestedTypes="0" />
+  </assembly>
+</obfuz>

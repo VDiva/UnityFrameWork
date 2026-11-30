@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -163,7 +163,30 @@ namespace FrameWork.Editor
         }
 
         [MenuItem("FrameWork/发布/发布热更新版本（DLL 和资源）")]
+        [MenuItem("FrameWork/YooAsset/发布资源版本")]
         public static void OpenReleaseWindow() => EditorWindow.GetWindow<FrameworkReleaseWindow>(true, "发布热更新版本");
+
+        [MenuItem("FrameWork/YooAsset/准备新的客户端（无热更：新 ID + 构建发布资源）")]
+        public static void RegenerateClientBuildId()
+        {
+            if (HybridCLR.Settings.HybridCLRSettings.instance.enable)
+                throw new InvalidOperationException("HybridCLR 已开启，请使用「发布/准备新的客户端基线（含 AOT）」。");
+            var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
+            boot.clientBuildId = Guid.NewGuid().ToString("N");
+            EditorUtility.SetDirty(boot);
+            AssetDatabase.SaveAssetIfDirty(boot);
+            Debug.Log("新的客户端 ID：" + boot.clientBuildId + "，开始构建并发布资源…");
+            var manifest = Publish(DateTime.UtcNow.ToString("yyyyMMddHHmmss"));
+            Debug.Log($"[无热更] 客户端准备完成：ID={manifest.clientBuildId}，资源 {manifest.files.Count} 个文件 → Publish/{manifest.platform}/{manifest.clientBuildId}/{manifest.packageName}。接下来重新打安装包。");
+        }
+
+        private static void EnsureClientBuildId(FrameworkBootSettings boot)
+        {
+            if (!string.IsNullOrEmpty(boot.clientBuildId)) return;
+            boot.clientBuildId = Guid.NewGuid().ToString("N");
+            EditorUtility.SetDirty(boot);
+            AssetDatabase.SaveAssetIfDirty(boot);
+        }
 
         public static FrameworkReleaseManifest Publish(string version)
         {
@@ -171,11 +194,27 @@ namespace FrameWork.Editor
                 throw new InvalidOperationException("请在编辑器完成编译并停止运行后发布。");
             if (string.IsNullOrWhiteSpace(version) || !System.Text.RegularExpressions.Regex.IsMatch(version, @"^[A-Za-z0-9][A-Za-z0-9._-]*$"))
                 throw new ArgumentException("资源版本只能包含字母、数字、点、下划线和短横线。");
-            if (!File.Exists(BaselinePath)) throw new InvalidOperationException("请先准备新的客户端基线（含 AOT）。");
-            var baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(BaselinePath));
+            bool hybridClr = HybridCLR.Settings.HybridCLRSettings.instance.enable;
             var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
-            if (!CanReuseClientBaseline(out string reason))
-                throw new InvalidOperationException("需要重新准备客户端基线和安装包：" + reason);
+            if (boot == null) throw new InvalidOperationException("缺少 " + FrameworkIntegrationEditor.BootSettingsPath);
+            ClientBaseline baseline;
+            if (hybridClr)
+            {
+                if (!File.Exists(BaselinePath)) throw new InvalidOperationException("请先准备新的客户端基线（含 AOT）。");
+                baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(BaselinePath));
+                if (!CanReuseClientBaseline(out string reason))
+                    throw new InvalidOperationException("需要重新准备客户端基线和安装包：" + reason);
+            }
+            else
+            {
+                // 未开启 HybridCLR：代码随安装包发布，这里只发布 YooAsset 纯资源，不编译 DLL、不校验 AOT 基线。
+                EnsureClientBuildId(boot);
+                baseline = new ClientBaseline {
+                    platform = EditorUserBuildSettings.activeBuildTarget.ToString(),
+                    clientBuildId = boot.clientBuildId, aotFingerprint = ""
+                };
+                Debug.Log("[发布] HybridCLR 未开启，仅发布 YooAsset 资源（不含代码 DLL）。");
+            }
             var runtime = AssetDatabase.LoadAssetAtPath<YooResourceSettings>(YooResourceEditor.SettingsPath);
             string publish = Path.Combine("Publish", baseline.platform, baseline.clientBuildId, runtime.packageName);
             string archive = Path.Combine("Publish", "_releases", baseline.platform,
@@ -183,16 +222,20 @@ namespace FrameWork.Editor
             // 兼容尚未迁移的历史存档，仍禁止重复发布旧版本。
             if (Directory.Exists(archive) || Directory.Exists(Path.Combine(publish, "_releases", version)))
                 throw new InvalidOperationException("该版本已发布，请使用新的版本号：" + version);
-            FrameworkIntegrationEditor.CompileHotUpdate();
-            // 编译热更新不能改动 AOT 基线；生成变化后的 AOT 源码同样需要新客户端。
-            if (!CanReuseClientBaseline(out string compileReason))
-                throw new InvalidOperationException("编译后检测到客户端基线变化，需要重新准备基线和安装包：" + compileReason);
+            if (hybridClr)
+            {
+                FrameworkIntegrationEditor.CompileHotUpdate();
+                // 编译热更新不能改动 AOT 基线；生成变化后的 AOT 源码同样需要新客户端。
+                if (!CanReuseClientBaseline(out string compileReason))
+                    throw new InvalidOperationException("编译后检测到客户端基线变化，需要重新准备基线和安装包：" + compileReason);
+            }
             var result = YooResourceEditor.Build(version);
             var manifest = new FrameworkReleaseManifest {
                 platform = baseline.platform, clientBuildId = baseline.clientBuildId,
                 packageName = runtime.packageName, resourceVersion = version,
                 unityVersion = Application.unityVersion, createdUtc = DateTime.UtcNow.ToString("o"),
-                aotFingerprint = baseline.aotFingerprint, hotUpdateDlls = boot.hotUpdateDlls
+                aotFingerprint = baseline.aotFingerprint,
+                hotUpdateDlls = hybridClr ? boot.hotUpdateDlls : Array.Empty<string>()
             };
             var previous = File.Exists(Path.Combine(publish, "version.json"))
                 ? JsonUtility.FromJson<FrameworkReleaseManifest>(File.ReadAllText(Path.Combine(publish, "version.json"))) : null;
@@ -295,8 +338,12 @@ namespace FrameWork.Editor
         private void OnGUI()
         {
             _version = EditorGUILayout.TextField("资源版本", _version);
-            EditorGUILayout.HelpBox("发布统一的 HotUpdate.dll（框架业务和游戏逻辑）及 YooAsset 资源。只有启动壳、AOT 插件或平台变化才需要新客户端。产物保存在 Publish 目录。", UnityEditor.MessageType.Info);
-            if (GUILayout.Button("编译 DLL 并生成发布文件"))
+            bool hybridClr = HybridCLR.Settings.HybridCLRSettings.instance.enable;
+            EditorGUILayout.HelpBox(hybridClr
+                ? "【HybridCLR 已开启】发布统一的 HotUpdate.dll（框架业务和游戏逻辑）及 YooAsset 资源。只有启动壳、AOT 插件或平台变化才需要新客户端。产物保存在 Publish 目录。"
+                : "【HybridCLR 未开启】只发布 YooAsset 纯资源（不含代码 DLL），代码修改需重新打安装包。产物保存在 Publish 目录。",
+                hybridClr ? UnityEditor.MessageType.Info : UnityEditor.MessageType.Warning);
+            if (GUILayout.Button(hybridClr ? "编译 DLL 并生成发布文件" : "生成资源发布文件"))
             {
                 try { FrameworkReleaseEditor.Publish(_version); Close(); }
                 catch (Exception error) { Debug.LogException(error); }
