@@ -1,6 +1,7 @@
 using GameData;
 using Google.Protobuf;
 using Google.Protobuf.Collections;
+using System.Text.Json;
 
 namespace WebSocketDemo;
 
@@ -15,6 +16,12 @@ public static class MsgMrg
     private const string ShowRewardPanelKey = "__show_reward_panel";
     private const string LoginProviderKey = "__login_provider";
     private static readonly TimeSpan ChannelChatInterval = TimeSpan.FromSeconds(1);
+
+
+    private static readonly JsonSerializerOptions EmailDispatchJsonOptions = new(JsonSerializerDefaults.Web);
+    private const int EmailPushConcurrency = 16;
+
+    private sealed record EmailDispatch(string Scope, string? ServerId, string? UserId);
 
 
     public static async Task ReceivedSrt(string message)
@@ -1668,7 +1675,16 @@ public static class MsgMrg
         player.UpdateUserDataSnapshot(data);
         await player.BindUserAsync(id, serverId);
         uint networkObjectId = PlayerSessionManager.Instance.EnsureNetworkObjectId(player);
-        NetworkRoomData lobbyRoom = NetworkRoomManager.Instance.JoinLobbyNow(player);
+        NetworkRoomData lobbyRoom = player.IsHttp
+            ? new NetworkRoomData
+            {
+                RoomId = NetworkRoomManager.LobbyRoomId,
+                MapName = NetworkRoomManager.LobbyMapName,
+                HostPlayerId = id,
+                MaxPlayers = 1,
+                Members = { new NetworkRoomMemberData { PlayerId = id, ObjectId = networkObjectId, UserData = data } }
+            }
+            : NetworkRoomManager.Instance.JoinLobbyNow(player);
         var msg = new Msg
         {
             MsgType = ProtobufMsgType.Server,
@@ -1682,8 +1698,11 @@ public static class MsgMrg
         if (!string.IsNullOrEmpty(sessionToken))
             msg.DataDic[WeChatLoginService.SessionTokenKey] = sessionToken;
         await player.ReplyAsync(request, msg);
-        // 登录需要先返回账户数据，再统一完成大厅进入通知。
-        await NotifyLobbyJoined(player, lobbyRoom);
+        // HTTP 单机大厅只通知当前玩家。
+        if (player.IsHttp)
+            await SendRoomMessage(player, ServerMsgType.NetworkRoomEntered, lobbyRoom);
+        else
+            await NotifyLobbyJoined(player, lobbyRoom);
         }
     }
 
@@ -1735,6 +1754,67 @@ public static class MsgMrg
         await player.SendBinaryAsync(msg.ToByteArray());
     }
 
+
+    internal static async Task NotifyDispatchedEmailAsync(string payload)
+    {
+        try
+        {
+            var dispatch = JsonSerializer.Deserialize<EmailDispatch>(payload, EmailDispatchJsonOptions);
+            var sessions = PlayerSessionManager.Instance;
+            const string tip = "你有一封新邮件";
+            switch (dispatch)
+            {
+                case { Scope: "player", UserId: { Length: > 0 } userId, ServerId: { Length: > 0 } serverId }:
+                    await PushNewEmailAsync(userId, serverId, tip);
+                    break;
+                case { Scope: "all" }:
+                case { Scope: "server", ServerId.Length: > 0 }:
+                    var targetServerId = dispatch.Scope == "all" ? null : ServerScope.Normalize(dispatch.ServerId);
+                    await Parallel.ForEachAsync(sessions.GetOnlineUserSessions(targetServerId),
+                        new ParallelOptions { MaxDegreeOfParallelism = EmailPushConcurrency },
+                        (recipient, _) => new ValueTask(PushEmailUpdateAsync(recipient.Session, recipient.UserId,
+                            recipient.ServerId, tip, refreshPersonalCache: false)));
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Process email dispatch failed: {ex.Message}");
+        }
+    }
+
+    internal static Task PushNewEmailAsync(string userId, string serverId, string tip)
+    {
+        var player = PlayerSessionManager.Instance.GetUserSession(userId, serverId);
+        return player == null ? Task.CompletedTask :
+            PushEmailUpdateAsync(player, userId, serverId, tip, refreshPersonalCache: true);
+    }
+
+    private static async Task PushEmailUpdateAsync(
+        PlayerSession player, string userId, string serverId, string tip, bool refreshPersonalCache)
+    {
+        try
+        {
+            if (!player.IsConnected || !MongoDBMrg.IsConnected) return;
+            var emails = await GameDataMrg.GetEmail(userId, serverId, refreshPersonalCache: refreshPersonalCache);
+            if (player.UserId != userId ||
+                !ReferenceEquals(player, PlayerSessionManager.Instance.GetUserSession(userId, serverId))) return;
+
+            var msg = new Msg
+            {
+                MsgType = ProtobufMsgType.Server,
+                ServerMsgType = ServerMsgType.UpdateEmail,
+                ServerId = serverId,
+                TipsSrt = tip
+            };
+            msg.EmailList.AddRange(emails);
+            await player.SendBinaryAsync(msg.ToByteArray());
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Push email update failed: {serverId}/{userId}, {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// 获取玩家所有邮件

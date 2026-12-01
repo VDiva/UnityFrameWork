@@ -2,6 +2,7 @@ using MongoDB.Bson.Serialization.Attributes;
 
 namespace WebSocketDemo;
 
+[BsonIgnoreExtraElements]
 public sealed class GlobalEmailRecord
 {
     [BsonId] public string Id { get; set; } = string.Empty;

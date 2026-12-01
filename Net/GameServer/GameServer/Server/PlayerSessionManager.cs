@@ -174,6 +174,19 @@ namespace WebSocketDemo
             return session?.ServerId == ServerScope.Normalize(serverId) ? session : null;
         }
 
+        internal IEnumerable<(PlayerSession Session, string UserId, string ServerId)> GetOnlineUserSessions(string? serverId)
+        {
+            foreach (var entry in _userSessions)
+            {
+                if (_sessions.TryGetValue(entry.Value, out var session) && session.IsConnected &&
+                    session.UserId == entry.Key && session.ServerId is { } sessionServerId &&
+                    (serverId == null || sessionServerId == serverId))
+                {
+                    yield return (session, entry.Key, sessionServerId);
+                }
+            }
+        }
+
         public PlayerSession[] GetRoomSessions(uint roomId)
         {
             return SessionsForRoom(roomId)

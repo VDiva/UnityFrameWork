@@ -25,6 +25,8 @@ public static class MongoDBMrg
     private const string DatabaseName = "GameData";
     private const string UserCollectionName = "UserData";
     private const string EmailCollectionName = "EmailData";
+    private const string EmailDispatchRequestHashField = "DispatchRequestHash";
+    private const string EmailDispatchDeletedAtField = "DispatchDeletedAt";
     private const string GlobalEmailCollectionName = "GlobalEmailData";
     private const string GlobalEmailReceiptCollectionName = "GlobalEmailReceipt";
     private const string RankCollectionName = "RankData";
@@ -525,8 +527,14 @@ public static class MongoDBMrg
     {
         var filter = Builders<EmailData>.Filter.And(
             Builders<EmailData>.Filter.Eq(x => x.UserId, userId),
-            Builders<EmailData>.Filter.Eq(x => x.ServerId, ServerScope.Normalize(serverId)));
-        return await FindManyAsync(EmailCollectionName, filter, limit);
+            Builders<EmailData>.Filter.Eq(x => x.ServerId, ServerScope.Normalize(serverId)),
+            Builders<EmailData>.Filter.Exists(EmailDispatchDeletedAtField, false));
+        using var timeoutCts = CreateTimeoutToken();
+        return await GetCollection<EmailData>(EmailCollectionName).Find(filter)
+            .SortByDescending(x => x.CreateTime)
+            .ThenByDescending(x => x.Id)
+            .Limit(Math.Clamp(limit, 1, 1000))
+            .ToListAsync(timeoutCts.Token);
     }
 
     public static async Task<List<EmailData>> GetAvailableGlobalEmails(
@@ -673,14 +681,22 @@ public static class MongoDBMrg
     /// <summary>
     /// 删除邮件数据。
     /// </summary>
-    public static async Task<bool> DeleteEmail(string emailId)
-    {
-        return await DeleteByIdAsync<EmailData>(EmailCollectionName, emailId);
-    }
+    public static Task<bool> DeleteEmail(string emailId) => DeleteEmails([emailId]);
     
     public static async Task<bool> DeleteEmails(string[] emailId)
     {
-        return await DeleteByIdsAsync<EmailData>(EmailCollectionName, emailId);
+        using var timeoutCts = CreateTimeoutToken();
+        var collection = GetCollection<EmailData>(EmailCollectionName);
+        var filters = Builders<EmailData>.Filter;
+        var ids = filters.In(x => x.Id, emailId);
+        var dispatchMail = filters.Exists(EmailDispatchRequestHashField);
+        // Keep the request ID through the browser retry window even if the recipient deletes the mail.
+        var hidden = await collection.UpdateManyAsync(
+            ids & dispatchMail & filters.Exists(EmailDispatchDeletedAtField, false),
+            Builders<EmailData>.Update.Set(EmailDispatchDeletedAtField, DateTime.UtcNow),
+            cancellationToken: timeoutCts.Token);
+        var deleted = await collection.DeleteManyAsync(ids & !dispatchMail, timeoutCts.Token);
+        return hidden.ModifiedCount > 0 || deleted.DeletedCount > 0;
     }
 
     /// <summary>
@@ -848,6 +864,9 @@ public static class MongoDBMrg
             Builders<EmailData>.IndexKeys.Ascending(x => x.ServerId).Ascending(x => x.UserId)));
         emailCollection.Indexes.CreateOne(new CreateIndexModel<EmailData>(
             Builders<EmailData>.IndexKeys.Ascending(x => x.State)));
+        emailCollection.Indexes.CreateOne(new CreateIndexModel<EmailData>(
+            Builders<EmailData>.IndexKeys.Ascending(EmailDispatchDeletedAtField),
+            new CreateIndexOptions { ExpireAfter = TimeSpan.FromMinutes(10) }));
 
         var rankCollection = database.GetCollection<RankData>(RankCollectionName);
         rankCollection.Indexes.CreateOne(new CreateIndexModel<RankData>(
@@ -1043,7 +1062,8 @@ public static class MongoDBMrg
                 Builders<EmailData>.Filter.Eq("_id", id),
                 Builders<EmailData>.Filter.Eq(x => x.UserId, userId),
                 Builders<EmailData>.Filter.Eq(x => x.ServerId, serverId),
-                Builders<EmailData>.Filter.Eq(x => x.State, expectedState));
+                Builders<EmailData>.Filter.Eq(x => x.State, expectedState),
+                Builders<EmailData>.Filter.Exists(EmailDispatchDeletedAtField, false));
             var update = Builders<EmailData>.Update.Set(x => x.State, claimedState);
             var claimed = await collection.FindOneAndUpdateAsync(
                 filter,

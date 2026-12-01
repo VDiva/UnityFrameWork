@@ -17,11 +17,15 @@ public static class RedisMrg
     private const string DirtyUsersKey = "player:dirty:users";
     private const string RankNamesKey = "rank:names";
     private const string OnlineUsersKey = "player:online:users";
+    private static readonly RedisChannel EmailDispatchChannel = RedisChannel.Literal("game:email:dispatched");
 
     private static ConnectionMultiplexer? _redis;
     private static IDatabase? _database;
 
     public static bool IsConnected => _redis?.IsConnected==true&&_database != null;
+
+    internal static Task<ChannelMessageQueue> SubscribeToEmailDispatchAsync() =>
+        _redis!.GetSubscriber().SubscribeAsync(EmailDispatchChannel);
     
     /// <summary>
     /// 初始化 Redis 连接。连接失败不会抛到主流程，游戏服仍可继续使用 MongoDB。

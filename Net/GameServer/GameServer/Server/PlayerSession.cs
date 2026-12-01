@@ -12,6 +12,7 @@ namespace WebSocketDemo
         private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
 
         private readonly WebSocket? _webSocket;
+        public bool IsHttp => _webSocket is HttpSessionSocket;
         private readonly IClientTransport _transport;
         private IClientTransport? _realtimeTransport;
         private readonly object _realtimeGate = new();
@@ -89,12 +90,12 @@ namespace WebSocketDemo
         public DateTimeOffset LastChannelChatAt { get; internal set; } = DateTimeOffset.MinValue;
 
         public PlayerSession(string playerId, WebSocket webSocket, CancellationToken requestAborted = default)
-            : this(playerId, new WebSocketClientTransport(webSocket), requestAborted)
+            : this(playerId, new WebSocketClientTransport(webSocket), requestAborted, startReceiving: webSocket is not HttpSessionSocket)
         {
             _webSocket = webSocket;
         }
 
-        public PlayerSession(string playerId, IClientTransport transport, CancellationToken requestAborted = default)
+        public PlayerSession(string playerId, IClientTransport transport, CancellationToken requestAborted = default, bool startReceiving = true)
         {
             PlayerId = playerId;
             _transport = transport ?? throw new ArgumentNullException(nameof(transport));
@@ -102,7 +103,7 @@ namespace WebSocketDemo
             _requestAbortedRegistration = requestAborted.Register(() => _cts.Cancel());
             _sendQueue = new SessionSendQueue(SendQueuedAsync, OnSendQueueFailed, label: playerId,
                 realtimeInterval: ReplicationSettings.RealtimeInterval);
-            _receiveTask = StartReceivingAsync();
+            _receiveTask = startReceiving ? StartReceivingAsync() : Task.CompletedTask;
         }
 
         /// <summary>为 TCP 主会话附着 KCP 实时通道，承接高频位置/动画/语音包；KCP 断开时自动回退到主通道。</summary>
@@ -419,7 +420,13 @@ namespace WebSocketDemo
         /// <summary>完成表示已入队；需要业务确认时使用请求/响应协议。</summary>
         public Task SendBinaryAsync(byte[] data)
         {
-            if (IsConnected) _sendQueue.Enqueue(data, WebSocketMessageType.Binary);
+            if (!IsConnected) return Task.CompletedTask;
+            if (_webSocket is HttpSessionSocket httpSocket)
+            {
+                httpSocket.Queue(data);
+                return Task.CompletedTask;
+            }
+            _sendQueue.Enqueue(data, WebSocketMessageType.Binary);
             return Task.CompletedTask;
         }
 
@@ -611,7 +618,7 @@ namespace WebSocketDemo
             }
         }
 
-        private void MarkActive()
+        public void MarkActive()
         {
             LastActiveAt = DateTimeOffset.UtcNow;
             string? uid = UserId;

@@ -37,7 +37,7 @@ namespace Obfuz.Settings
         public string staticSecretKeyOutputPath = $"Assets/Resources/Obfuz/defaultStaticSecretKey.bytes";
 
         [Tooltip("default dynamic secret key output path")]
-        public string dynamicSecretKeyOutputPath = $"Assets/Resources/Obfuz/defaultDynamicSecretKey.bytes";
+        public string dynamicSecretKeyOutputPath = "Assets/FrameWork/Plugins/obfuz/Editor/Data/defaultDynamicSecretKey.bytes";
 
         [Tooltip("random seed")]
         public int randomSeed = 0;

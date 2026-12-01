@@ -417,14 +417,15 @@ public static class GameDataMrg
 
     /// <summary>
     /// 获取玩家邮件。
-    /// 只从 Redis 读取。后台服务每 10 秒为在线玩家从 MongoDB 刷新一次邮件缓存。
+    /// 优先读取 Redis 中的个人邮件，缓存未命中或发信后主动推送时从 MongoDB 读取。
     /// </summary>
-    public static async Task<List<EmailData>> GetEmail(string userId, string serverId, int limit = 50)
+    public static async Task<List<EmailData>> GetEmail(
+        string userId, string serverId, int limit = 50, bool refreshPersonalCache = false)
     {
         limit = Math.Clamp(limit, 1, 1000);
         List<EmailData> personalEmails;
 
-        if (RedisMrg.IsConnected)
+        if (!refreshPersonalCache && RedisMrg.IsConnected)
         {
             var cachedEmails = await RedisMrg.GetEmail(userId, serverId);
             if (cachedEmails != null)
@@ -439,9 +440,6 @@ public static class GameDataMrg
             return new List<EmailData>();
         }
 
-        // Redis cache misses after the operations site adds a mail and clears
-        // the old key. Read through to MongoDB immediately instead of waiting
-        // for the periodic online-player cache refresh.
         personalEmails = await MongoDBMrg.GetEmail(userId, serverId, limit);
         if (RedisMrg.IsConnected)
         {
@@ -736,29 +734,45 @@ public static class GameDataMrg
         }
 
         var mailCount = 0;
-        foreach (var rankGroup in allRankData.GroupBy(x => new { x.ServerId, x.RankName }))
+        var recipients = new HashSet<(string UserId, string ServerId)>();
+        var createTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        try
         {
-            var rankIndex = 1;
-            foreach (var rankData in rankGroup
-                         .OrderBy(x => x, MongoRankDataComparer.Instance)
-                         .Take(WeeklyRankRewardLimit))
+            foreach (var rankGroup in allRankData.GroupBy(x => new { x.ServerId, x.RankName }))
             {
-                if (string.IsNullOrWhiteSpace(rankData.UserId))
+                var rankIndex = 1;
+                foreach (var rankData in rankGroup
+                             .OrderBy(x => x, MongoRankDataComparer.Instance)
+                             .Take(WeeklyRankRewardLimit))
                 {
-                    continue;
+                    if (string.IsNullOrWhiteSpace(rankData.UserId))
+                    {
+                        continue;
+                    }
+
+                    var serverId = ServerScope.Normalize(rankData.ServerId);
+                    await AddEmail(new EmailData
+                    {
+                        UserId = rankData.UserId,
+                        ItemId = GetWeeklyRankRewardItemId(rankData.RankName, rankIndex),
+                        ItemCount = GetWeeklyRankRewardCount(rankIndex),
+                        EmailTitle = "每周排行榜奖励",
+                        EmailInfo = $"你在 {rankData.RankName} 排行榜中获得第 {rankIndex} 名。",
+                        CreateTime = createTime,
+                        State = 0
+                    }, serverId);
+
+                    recipients.Add((rankData.UserId, serverId));
+                    mailCount++;
+                    rankIndex++;
                 }
-
-                await MongoDBMrg.AddEmail(new EmailData
-                {
-                    UserId = rankData.UserId,
-                    ItemId = GetWeeklyRankRewardItemId(rankData.RankName, rankIndex),
-                    ItemCount = GetWeeklyRankRewardCount(rankIndex),
-                    State = 0
-                }, rankData.ServerId);
-
-                mailCount++;
-                rankIndex++;
             }
+        }
+        finally
+        {
+            await Parallel.ForEachAsync(recipients, new ParallelOptions { MaxDegreeOfParallelism = SaveAllConcurrency },
+                (recipient, _) => new ValueTask(MsgMrg.PushNewEmailAsync(
+                    recipient.UserId, recipient.ServerId, "你有新的排行榜奖励邮件")));
         }
 
         return mailCount;

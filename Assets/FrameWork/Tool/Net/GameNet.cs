@@ -337,8 +337,20 @@ namespace FrameWork.Net
 #endif
         }
 
+        /// <summary>连接单机 HTTP 会话。实时房间仍使用既有联机传输。</summary>
+        public static void ConnectHttp(string address)
+        {
+            if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                throw new ArgumentException("单机 HTTP 地址需要使用 http 或 https。", nameof(address));
+            Connect(uri.GetLeftPart(UriPartial.Authority));
+        }
+
         private static INetTransport CreateTransport(string address, string kcpAddress)
         {
+            if (address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return new HttpGameTransport(address);
 #if UNITY_WEBGL && !UNITY_EDITOR
             if (address.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase) ||
                 address.StartsWith("kcp://", StringComparison.OrdinalIgnoreCase) ||
@@ -522,6 +534,8 @@ namespace FrameWork.Net
                         break;
                     case ServerMsgType.UpdateEmail:
                         EventMrg.Trigger((int)msg.MsgType, (int)msg.ServerMsgType, msg.EmailList);
+                        if (!string.IsNullOrWhiteSpace(msg.TipsSrt) && UiManager.TipsHandler != null)
+                            UiManager.ShowTips(msg.TipsSrt).Forget();
                         break;
                     case ServerMsgType.UpdateUserData:
                         EventMrg.Trigger((int)msg.MsgType, (int)msg.ServerMsgType, msg.UserData);
@@ -742,6 +756,14 @@ namespace FrameWork.Net
         }
 
 
+        /// <summary>向已连接的单机 HTTP 会话上传一批存档操作。</summary>
+        public static void SendHttpBatch(IReadOnlyList<Msg> messages)
+        {
+            if (_transport is not HttpGameTransport http || !IsConnected)
+                throw new InvalidOperationException("请先建立单机 HTTP 会话。");
+            http.SendBatch(messages);
+        }
+
         public static void Send(byte[] data)
         {
             if (IsConnected && data != null)
@@ -865,7 +887,10 @@ namespace FrameWork.Net
             OpenRequestLoading();
             try
             {
-                Send(request);
+                if (_transport is HttpGameTransport http)
+                    http.SendAsync(request.ToByteArray(), timeoutSeconds, error => completion.TrySetException(error));
+                else
+                    Send(request);
                 return await AwaitWithTimeoutAsync(completion, timeoutSeconds);
             }
             finally

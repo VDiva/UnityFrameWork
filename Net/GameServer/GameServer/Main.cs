@@ -122,6 +122,7 @@ app.MapGet("/health", () => Results.Ok(new
 }));
 
 app.UseWebSockets(webSocketOptions);
+SinglePlayerHttpApi.Map(app);
 app.UseMiddleware<WebSocketMiddleware>();
 MongoDBMrg.Connect();
 RedisMrg.Connect();
