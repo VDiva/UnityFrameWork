@@ -217,7 +217,7 @@ namespace YooAsset
             }
 
             string providerKey = nameof(LoadAssetAsync) + assetInfo.AssetKey;
-            ProviderBase provider = GetAssetProvider(providerKey);
+            ProviderBase provider = GetReusableAssetProvider(providerKey);
             if (provider == null)
             {
                 provider = new AssetProvider(this, providerKey, assetInfo);
@@ -256,7 +256,7 @@ namespace YooAsset
             }
 
             string providerKey = nameof(LoadSubAssetsAsync) + assetInfo.AssetKey;
-            ProviderBase provider = GetAssetProvider(providerKey);
+            ProviderBase provider = GetReusableAssetProvider(providerKey);
             if (provider == null)
             {
                 provider = new SubAssetsProvider(this, providerKey, assetInfo);
@@ -295,7 +295,7 @@ namespace YooAsset
             }
 
             string providerKey = nameof(LoadAllAssetsAsync) + assetInfo.AssetKey;
-            ProviderBase provider = GetAssetProvider(providerKey);
+            ProviderBase provider = GetReusableAssetProvider(providerKey);
             if (provider == null)
             {
                 provider = new AllAssetsProvider(this, providerKey, assetInfo);
@@ -334,7 +334,7 @@ namespace YooAsset
             }
 
             string providerKey = nameof(LoadBundleFileAsync) + assetInfo.AssetKey;
-            ProviderBase provider = GetAssetProvider(providerKey);
+            ProviderBase provider = GetReusableAssetProvider(providerKey);
             if (provider == null)
             {
                 provider = new BundleFileProvider(this, providerKey, assetInfo);
@@ -378,7 +378,8 @@ namespace YooAsset
         {
             foreach (var provider in removeList)
             {
-                _providerDict.Remove(provider.ProviderKey);
+                if (_providerDict.TryGetValue(provider.ProviderKey, out var current) && ReferenceEquals(current, provider))
+                    _providerDict.Remove(provider.ProviderKey);
             }
         }
 
@@ -598,7 +599,16 @@ namespace YooAsset
             string bundleName = bundleInfo.Bundle.BundleName;
             LoadBundleOperation loaderOperation = GetBundleLoader(bundleName);
             if (loaderOperation != null)
-                return loaderOperation;
+            {
+                if (loaderOperation.Status != EOperationStatus.Failed)
+                    return loaderOperation;
+
+                // 绝不复用已失败的 BundleLoader：先清理其零引用失败 Provider，再摘除字典以便重新下载。
+                loaderOperation.TryDestroyProviders();
+                if (loaderOperation.CanDestroyLoader())
+                    loaderOperation.DestroyLoader();
+                _bundleLoaderDict.Remove(bundleName);
+            }
 
             // 新增下载需求
             loaderOperation = new LoadBundleOperation(this, bundleInfo);
@@ -611,6 +621,23 @@ namespace YooAsset
                 return value;
             else
                 return null;
+        }
+        private ProviderBase GetReusableAssetProvider(string providerKey)
+        {
+            ProviderBase provider = GetAssetProvider(providerKey);
+            if (provider == null)
+                return null;
+
+            if (provider.Status == EOperationStatus.Failed)
+            {
+                // 绝不复用已失败的 Provider，防止单次下载失败后后续请求永远不再下载。
+                if (provider.CanDestroyProvider())
+                    provider.DestroyProvider();
+                _providerDict.Remove(providerKey);
+                return null;
+            }
+
+            return provider;
         }
         private ProviderBase GetAssetProvider(string providerKey)
         {

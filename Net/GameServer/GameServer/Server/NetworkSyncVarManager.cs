@@ -21,7 +21,7 @@ public sealed class NetworkSyncVarManager
     public static NetworkSyncVarManager Instance { get; } = new();
 
     private readonly record struct SyncKey(uint BehaviourId, uint FieldId);
-    private sealed record SyncState(uint RoomId, NetworkSyncVarData Data, int Bytes);
+    private readonly record struct SyncState(uint RoomId, NetworkSyncVarData Data, int Bytes);
 
     public async Task RelayAsync(PlayerSession sender, NetworkSyncVarData? input)
     {
@@ -37,17 +37,18 @@ public sealed class NetworkSyncVarManager
             roomId = sender.NetworkRoomId;
         }
 
-        NetworkSyncVarData state = input.Clone();
-        var key = new SyncKey(state.BehaviourId, state.FieldId);
-        ObjectStates objectStates = _statesByObject.GetOrAdd(state.ObjectId, _ => new ObjectStates());
+        var key = new SyncKey(input.BehaviourId, input.FieldId);
+        ObjectStates objectStates = _statesByObject.GetOrAdd(input.ObjectId, _ => new ObjectStates());
+        NetworkSyncVarData state;
         lock (objectStates.Gate)
         {
             bool exists = objectStates.Values.TryGetValue(key, out var current);
-            if (exists && state.Sequence <= current!.Data.Sequence) return;
+            if (exists && input.Sequence <= current.Data.Sequence) return;
             if (!exists && objectStates.Values.Count >= MaxFieldsPerObject) return;
-            int bytes = state.CalculateSize();
-            int nextBytes = objectStates.Bytes - (current?.Bytes ?? 0) + bytes;
+            int bytes = input.CalculateSize();
+            int nextBytes = objectStates.Bytes - (exists ? current.Bytes : 0) + bytes;
             if (nextBytes > MaxObjectBytes) return;
+            state = input.Clone();
             objectStates.Values[key] = new SyncState(roomId, state, bytes);
             objectStates.Bytes = nextBytes;
         }
@@ -87,31 +88,30 @@ public sealed class NetworkSyncVarManager
                     continue;
             }
 
-            NetworkSyncVarData state = input.Clone();
-            var key = new SyncKey(state.BehaviourId, state.FieldId);
-            ObjectStates objectStates = _statesByObject.GetOrAdd(state.ObjectId, _ => new ObjectStates());
-            bool stored = false;
+            var key = new SyncKey(input.BehaviourId, input.FieldId);
+            ObjectStates objectStates = _statesByObject.GetOrAdd(input.ObjectId, _ => new ObjectStates());
+            NetworkSyncVarData? storedState = null;
             lock (objectStates.Gate)
             {
                 bool exists = objectStates.Values.TryGetValue(key, out var current);
-                if ((!exists || state.Sequence > current!.Data.Sequence) &&
+                if ((!exists || input.Sequence > current.Data.Sequence) &&
                     (exists || objectStates.Values.Count < MaxFieldsPerObject))
                 {
-                    int bytes = state.CalculateSize();
-                    int nextBytes = objectStates.Bytes - (current?.Bytes ?? 0) + bytes;
+                    int bytes = input.CalculateSize();
+                    int nextBytes = objectStates.Bytes - (exists ? current.Bytes : 0) + bytes;
                     if (nextBytes <= MaxObjectBytes)
                     {
-                        objectStates.Values[key] = new SyncState(roomId, state, bytes);
+                        storedState = input.Clone();
+                        objectStates.Values[key] = new SyncState(roomId, storedState, bytes);
                         objectStates.Bytes = nextBytes;
-                        stored = true;
                     }
                 }
             }
 
-            if (stored)
+            if (storedState != null)
             {
                 accepted ??= new List<NetworkSyncVarData>(inputs.Count);
-                accepted.Add(state);
+                accepted.Add(storedState);
             }
         }
 

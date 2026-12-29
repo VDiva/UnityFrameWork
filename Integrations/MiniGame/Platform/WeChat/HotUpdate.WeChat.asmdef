@@ -1,0 +1,23 @@
+{
+  "name": "HotUpdate.WeChat",
+  "references": [
+    "HotUpdate",
+    "FrameWork.Bootstrap",
+    "UniTask",
+    "Unity.TextMeshPro",
+    "UnityEngine.UI",
+    "Obfuz.Runtime",
+    "Wx"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "WX_MINIGAME_BUILD"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

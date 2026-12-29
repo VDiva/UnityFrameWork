@@ -31,7 +31,6 @@ namespace WebSocketDemo.Transport
 
         private IPEndPoint _remoteEndPoint;
         private readonly uint _authTag;
-        private uint _unreliableOutSeq;
         private uint _unreliableInMaxSeq;
         private bool _hasUnreliableInSeq;
         private long _lastReceiveTick = Environment.TickCount64;
@@ -75,7 +74,7 @@ namespace WebSocketDemo.Transport
                 if (Volatile.Read(ref _closed) != 0) return;
                 // 支持 NAT 端口重绑定 / Wi-Fi 与蜂窝切换。
                 if (!Equals(_remoteEndPoint, remoteEndPoint))
-                    _remoteEndPoint = remoteEndPoint;
+                    Volatile.Write(ref _remoteEndPoint, remoteEndPoint);
 
                 if (_kcp.Input(kcpSegment) < 0) return;
                 DrainReceivedMessagesLocked();
@@ -107,19 +106,25 @@ namespace WebSocketDemo.Transport
             if (payloadSpan.Length > TransportProtocol.SafeUnreliablePayloadBytes) return;
 
             Volatile.Write(ref _lastReceiveTick, Environment.TickCount64);
-            lock (_kcpLock)
-            {
-                if (Volatile.Read(ref _closed) != 0) return;
-                if (!Equals(_remoteEndPoint, remoteEndPoint))
-                    _remoteEndPoint = remoteEndPoint;
+            if (Volatile.Read(ref _closed) != 0) return;
 
-                // seq > 0 时启用单调防重放/乱序过滤；seq == 0 表示交由上层按对象序列号过滤。
-                if (seq != 0)
+            // seq == 0 且对端地址未变化时走无锁快路径，避免高并发不可靠 UDP 争抢 _kcpLock。
+            if (seq != 0 || !Equals(Volatile.Read(ref _remoteEndPoint), remoteEndPoint))
+            {
+                lock (_kcpLock)
                 {
-                    if (_hasUnreliableInSeq && unchecked((int)(seq - _unreliableInMaxSeq)) <= 0)
-                        return;
-                    _unreliableInMaxSeq = seq;
-                    _hasUnreliableInSeq = true;
+                    if (Volatile.Read(ref _closed) != 0) return;
+                    if (!Equals(_remoteEndPoint, remoteEndPoint))
+                        Volatile.Write(ref _remoteEndPoint, remoteEndPoint);
+
+                    // seq > 0 时启用单调防重放/乱序过滤；seq == 0 表示交由上层按对象序列号过滤。
+                    if (seq != 0)
+                    {
+                        if (_hasUnreliableInSeq && unchecked((int)(seq - _unreliableInMaxSeq)) <= 0)
+                            return;
+                        _unreliableInMaxSeq = seq;
+                        _hasUnreliableInSeq = true;
+                    }
                 }
             }
 
@@ -232,7 +237,6 @@ namespace WebSocketDemo.Transport
                 // 服务端下行复用同一 UDP 通道转发多对象/多玩家实时包，seq 置 0 交由上层按 ObjectId 独立去重，
                 // 避免公网轻微乱序导致不同对象或语音帧在传输层互相误杀。
                 uint seq = 0;
-                _ = _unreliableOutSeq;
 
                 Span<byte> span = rented.AsSpan(0, total);
                 span[0] = TransportProtocol.UdpUnreliableData;

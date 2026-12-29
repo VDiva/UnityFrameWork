@@ -1,20 +1,22 @@
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
+#if Dy_MINIGAME_BUILD && !UNITY_EDITOR
 using System;
+using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
+using TTSDK;
 using UnityEngine;
-using WeChatWASM;
 
 namespace FrameWork.Net
 {
-    /// <summary>微信平台登录和前后台生命周期入口，首次使用时创建并跨场景保留。</summary>
-    public sealed class WeChatPlatformMrg : MonoBehaviour
+    /// <summary>抖音小游戏联机网络登录与前后台生命周期入口。</summary>
+    public sealed class DouYinPlatformMrg : MonoBehaviour, FrameWork.Sdk.IMiniGamePlatformLifecycle
     {
-        private static WeChatPlatformMrg _instance;
+        private static DouYinPlatformMrg _instance;
         private bool _hidden;
         private string _openId;
         private string _sessionToken;
         private int _loginAttempt;
-        private WXUpdateManager _updateManager;
+        private TTUpdateManager _updateManager;
+        private TTAppLifeCycle _lifeCycle;
         private bool _updateReady;
         private bool _updateFailed;
         private bool _updateRequired;
@@ -23,13 +25,15 @@ namespace FrameWork.Net
         private bool _versionCheckPassed;
         public string VersionError { get; private set; }
 
-        // 只在服务端明确要求更新时应用新包，避免游戏过程中突然重启。
         private void ApplyRequiredUpdate()
         {
-            if (!_updateRequired || !_updateReady || _applyingUpdate) return;
+            if (!_updateRequired || !_updateReady || _applyingUpdate || _updateManager == null) return;
             _applyingUpdate = true;
             GameNet.Disconnect();
-            try { _updateManager.ApplyUpdate(); }
+            try
+            {
+                _updateManager.ApplyUpdate(new ApplyUpdateParams());
+            }
             catch (Exception exception)
             {
                 _applyingUpdate = false;
@@ -37,7 +41,6 @@ namespace FrameWork.Net
             }
         }
 
-        /// <summary>只在已有连接上查询和比较版本，不负责建立连接或重连。</summary>
         public async UniTask<bool> CheckClientVersionAsync()
         {
             if (_versionCheckRunning)
@@ -59,7 +62,6 @@ namespace FrameWork.Net
                     _versionCheckPassed = true;
                     return true;
                 }
-                // 只有客户端低于服务端要求时关闭连接，较新的客户端可以正常登录。
                 GameNet.Disconnect();
                 ApplyRequiredUpdate();
                 VersionError = _updateFailed
@@ -70,9 +72,9 @@ namespace FrameWork.Net
             catch (Exception exception)
             {
                 VersionError = exception is TimeoutException
-                    ? "WebSocket 版本检测超时，请检查连接并确认服务端已更新。"
+                    ? "版本检测超时，请检查连接并确认服务端已更新。"
                     : "版本检测失败：" + exception.Message;
-                Debug.LogWarning("[WeChatPlatform] " + VersionError + " " + exception.Message);
+                Debug.LogWarning("[DouYinNetPlatform] " + VersionError + " " + exception.Message);
                 return false;
             }
             finally { _versionCheckRunning = false; }
@@ -81,7 +83,7 @@ namespace FrameWork.Net
         public UniTask ShowVersionRetryAsync()
         {
             var completion = new UniTaskCompletionSource();
-            WX.ShowModal(new ShowModalOption
+            TT.ShowModal(new TTShowModalParam
             {
                 title = "版本检测",
                 content = VersionError ?? "请重新检查客户端版本。",
@@ -95,7 +97,7 @@ namespace FrameWork.Net
 
         public void ShowVersionError()
         {
-            WX.ShowModal(new ShowModalOption
+            TT.ShowModal(new TTShowModalParam
             {
                 title = "版本检测",
                 content = VersionError ?? "请关闭并重新打开小游戏。",
@@ -104,7 +106,6 @@ namespace FrameWork.Net
             });
         }
 
-        // 会话只保存在本次小游戏运行的内存里，不把凭证写入日志或本地明文存储。
         public void ClearLoginSession()
         {
             ++_loginAttempt;
@@ -128,16 +129,16 @@ namespace FrameWork.Net
         {
             if (string.IsNullOrEmpty(_sessionToken)) return;
             _sessionToken = null;
-            Debug.Log("[WeChatPlatform] 缓存会话失效，重新获取微信登录凭证");
+            Debug.Log("[DouYinNetPlatform] 缓存会话失效，重新获取抖音登录凭证");
             RefreshLoginAfterReconnect(serverId);
         }
 
-        public static WeChatPlatformMrg Instance
+        public static DouYinPlatformMrg Instance
         {
             get
             {
                 if (_instance == null)
-                    new GameObject(nameof(WeChatPlatformMrg)).AddComponent<WeChatPlatformMrg>();
+                    new GameObject(nameof(DouYinPlatformMrg)).AddComponent<DouYinPlatformMrg>();
                 return _instance;
             }
         }
@@ -151,37 +152,62 @@ namespace FrameWork.Net
             }
             _instance = this;
             DontDestroyOnLoad(gameObject);
-            _updateManager = WX.GetUpdateManager();
-            _updateManager.OnUpdateReady(_ =>
+            try
             {
-                _updateReady = true;
-                _updateFailed = false;
-                ApplyRequiredUpdate();
-            });
-            _updateManager.OnUpdateFailed(_ => _updateFailed = true);
-            WX.OnHide(OnHide);
-            WX.OnShow(OnShow);
-            Debug.Log("[WeChatPlatform] 管理器已创建，前后台监听已注册");
+                _updateManager = TT.GetUpdateManager();
+                if (_updateManager != null)
+                {
+                    _updateManager.OnUpdateReady(() =>
+                    {
+                        _updateReady = true;
+                        _updateFailed = false;
+                        ApplyRequiredUpdate();
+                    });
+                    _updateManager.OnUpdateFailed(_ => _updateFailed = true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[DouYinNetPlatform] 初始化 UpdateManager 失败：{ex.Message}");
+            }
+
+            try
+            {
+                _lifeCycle = TT.GetAppLifeCycle();
+                if (_lifeCycle != null)
+                {
+                    _lifeCycle.OnHide += OnHide;
+                    _lifeCycle.OnShow += OnShow;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[DouYinNetPlatform] 注册前后台监听失败：{ex.Message}");
+            }
+
+            Debug.Log("[DouYinNetPlatform] 管理器已创建，前后台监听已注册");
         }
 
         private void OnDestroy()
         {
             if (_instance != this) return;
-            WX.OffHide(OnHide);
-            WX.OffShow(OnShow);
+            if (_lifeCycle != null)
+            {
+                _lifeCycle.OnHide -= OnHide;
+                _lifeCycle.OnShow -= OnShow;
+            }
             _instance = null;
         }
 
-        private void OnHide(GeneralCallbackResult result)
+        private void OnHide()
         {
             _hidden = true;
-            Debug.Log("[WeChatPlatform] OnHide：进入后台");
+            Debug.Log("[DouYinNetPlatform] OnHide：进入后台");
         }
 
-        private void OnShow(OnShowListenerResult result)
+        private void OnShow(Dictionary<string, object> param)
         {
-            Debug.Log($"[WeChatPlatform] OnShow：返回前台，已收到后台事件={_hidden}");
-            // 首次启动的 OnShow 不触发重连。
+            Debug.Log($"[DouYinNetPlatform] OnShow：返回前台，已收到后台事件={_hidden}");
             if (!_hidden) return;
             _hidden = false;
             GameNet.ReconnectAfterResume();
@@ -189,19 +215,19 @@ namespace FrameWork.Net
 
         public async UniTask<string> GetLoginCodeAsync()
         {
+            await PlayerAccessBootstrap.EnsureDouYinSdkInitializedAsync();
             var completion = new UniTaskCompletionSource<string>();
-            WX.Login(new LoginOption
-            {
-                success = result =>
+            TT.Login(
+                (code, anonymousCode, isLogin) =>
                 {
-                    if (string.IsNullOrWhiteSpace(result.code))
-                        completion.TrySetException(new InvalidOperationException("微信登录未返回有效 code。"));
+                    if (string.IsNullOrWhiteSpace(code))
+                        completion.TrySetException(new InvalidOperationException("抖音登录未返回有效 code，请授权登录后重试。"));
                     else
-                        completion.TrySetResult(result.code);
+                        completion.TrySetResult(code);
                 },
-                fail = result => completion.TrySetException(
-                    new InvalidOperationException($"微信登录失败：{result.errMsg}"))
-            });
+                errMsg => completion.TrySetException(
+                    new InvalidOperationException($"抖音登录失败：{errMsg}")),
+                true);
             return await GameNet.AwaitWithTimeoutAsync(completion, 15f);
         }
 
@@ -216,14 +242,14 @@ namespace FrameWork.Net
             int connection = GameNet.ConnectionGeneration;
             if (TryGetSession(_openId, out _))
             {
-                Debug.Log("[WeChatPlatform] 连接恢复，复用缓存会话登录");
+                Debug.Log("[DouYinNetPlatform] 连接恢复，复用缓存会话登录");
                 GameNet.Login(_openId, serverId);
                 return;
             }
-            Debug.Log("[WeChatPlatform] 连接恢复，开始刷新微信登录凭证");
+            Debug.Log("[DouYinNetPlatform] 连接恢复，开始刷新抖音登录凭证");
             string code = await GetLoginCodeAsync();
             if (attempt != _loginAttempt || connection != GameNet.ConnectionGeneration || !GameNet.IsConnected) return;
-            Debug.Log("[WeChatPlatform] 微信凭证获取成功，提交服务器登录");
+            Debug.Log("[DouYinNetPlatform] 抖音凭证获取成功，提交服务器登录");
             GameNet.Login(code, serverId);
         }
     }

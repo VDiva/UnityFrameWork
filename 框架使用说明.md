@@ -1,8 +1,8 @@
 # UnityFrameWork 框架使用说明
 
-本文依据当前源码编写，Game 项目以实际同步的模块为准。
+在 Unity 中打开 **FrameWork → 框架控制台（工具与双端打包）**，可切换渠道、查看启动配置、运行校验并发布热更新。原来的独立菜单仍可用。
 
-框架源项目：`C:\Svn\Game\UnityFrameWork`。业务项目：`C:\Svn\Game`。
+从旧版升级后，先执行 **FrameWork → 刷新资源索引**。本次修改了启动壳和 YooAsset 插件，正式发布前需要重新准备客户端基线及安装包。参见[本次迁移记录](Sync/20261229/REPORT.md)和[热更新流程](Assets/FrameWork/Editor/HotUpdateWorkflow.md)。
 
 ## 1. 框架组成
 
@@ -79,6 +79,9 @@ Game 项目有自己的业务目录、SDK 和资源，不要求将 Assets 下所
 | --- | --- | --- |
 | `FrameWork.Bootstrap` | 启动器、资源加载器、启动配置和资源系统配置类型 | 重新准备客户端基线并构建安装包 |
 | `HotUpdate` | Actor、UI、网络等框架业务代码，以及游戏逻辑 | 在基线兼容时发布热更新 |
+| `HotUpdate.WeChat` 或 `HotUpdate.DouYin` | 可选的小游戏平台适配器，排在主热更 DLL 之后 | 按当前渠道生成并发布 |
+
+普通 WebGL 和桌面平台无需小游戏 SDK。微信和抖音的接入步骤见[客户端适配器](Integrations/MiniGame/README.md)和[配套服务端](Net/GameServer/MiniGame.md)。平台适配器默认放在 `Integrations` 下，启用前需安装对应 SDK 并配置启动程序集引用。
 
 `FrameWork.Editor` 仅供编辑器使用。旧的 `FrameWork.Runtime.asmdef` 和 `Scripts/HotUpdate.asmdef` 已被当前布局替代；HotUpdate 定义位于 FrameWork 根目录。
 
@@ -98,9 +101,9 @@ FrameWork.Editor ──→ HotUpdate ──→ FrameWork.Bootstrap
 ```text
 Boot.unity
   → FrameworkLauncher
-  → ABMrg.Init：初始化 YooAsset、获取版本并加载资源清单
+  → ABMrg.Init（可选渠道查询、YooAsset 初始化、版本和资源清单、别名表）
   → 按启动配置下载 startup 标签资源
-  → IL2CPP Player 补充当前客户端对应的 AOT 元数据
+  → 并行读取 DLL，IL2CPP Player 先补充当前客户端对应的 AOT 元数据
   → 按依赖顺序加载热更新 DLL
   → Player 中补充执行热更新程序集的启动回调
   → 调用 HotUpdate.GameEntry.Start
@@ -147,7 +150,8 @@ Game 项目的入口保留了游戏接入逻辑，启动顺序为 `Boot → HotU
 - `editorSimulate`：编辑器是否使用模拟资源构建。
 - `playerMode`：`Offline` 为离线模式，`Host` 为远端资源模式。
 - `remoteUrl` / `fallbackRemoteUrl`：正式环境资源地址。
-- `testRemoteUrl` / `testFallbackRemoteUrl`：定义 `FRAMEWORK_TEST` 时使用的测试资源地址。
+- `testRemoteUrl` / `testFallbackRemoteUrl` 用于测试环境。
+- `playerAccessServerUrl` 默认留空，沿用 `FRAMEWORK_TEST` 选择资源环境。填写服务根地址后，Host 模式启动时会先查询玩家渠道，以服务端返回的 `isTrialServer` 选择资源环境。离线和编辑器模拟模式跳过查询。
 - URL 支持 `{platform}`、`{client}`、`{package}` 占位符。
 - `packageVersion`：固定资源版本；留空时向文件系统请求版本。
 - `timeoutSeconds`、`downloadConcurrency`、`downloadRetryCount`：请求及下载参数。
@@ -189,7 +193,7 @@ var icon = await ABMrg.LoadAsync<UnityEngine.Sprite>("MyIcon");
 ABMrg.ReleaseAsset<UnityEngine.Sprite>("MyIcon");
 ```
 
-`LoadAsync` 会缓存资源句柄并维护引用计数；多次 `LoadAsync` 同一资源时，需配对调用 `ReleaseAsset` 归零后才会真正释放底层句柄（支持 `force: true` 强制释放与 `CancellationToken` 取消）。切换场景后默认会触发 `ABMrg.UnloadUnusedAssetsAsync()` 卸载未引用的资源包。实例化对象建议使用专门的接口：
+每次成功的 `LoadAsync<T>`、`Load<T>` 和预加载都会增加引用计数，即使命中缓存也要配对调用 `ReleaseAsset<T>`。只读已有缓存可用 `TryGetLoaded<T>`，只检查地址可用 `HasAsset<T>`。切换场景后默认调用 `ABMrg.UnloadUnusedAssetsAsync()` 卸载未引用的资源包。实例化对象可单独管理。
 
 ```csharp
 var instance = await ABMrg.InstantiateAsync("MyPrefab", parent);
@@ -222,11 +226,11 @@ await ABMrg.DownloadByTagAsync("startup");
 
 可通过 `BeforeSceneLoading`、`SceneLoading`、`SceneLoaded`、`SceneLoadingFinished` 接入加载窗口及业务状态。`UiManager.Init` 会设置切场景前隐藏 UI 的回调，自定义时需注意不要误覆盖该行为。
 
-### 7.4 Game 项目的重名资源兼容
+新场景可以在 `Awake` 中调用 `ABMrg.RegisterSceneInitialization(() => ready.Task)`。加载器会等注册的任务完成后再报告 100% 进度。业务入口可用 `FrameworkLauncher.ReportStartupProgress` 更新启动进度。
 
-独立框架默认按文件名生成地址。Game 项目额外保留 `GameResourceAddressRule` 和 `GameResourceAliasTable.json`，以处理同名装饰预制体，以及同名音效、图标和特效。
+### 7.4 同名资源按类型加载
 
-兼容表由 Game 项目的资源配置工具生成，不需要手填。新增或移动重名资源后重新配置资源收集。相同名称、相同类型的多个资源仍有歧义，业务代码应使用明确的完整资源路径。
+`GameResourceAddressRule` 保留文件名短地址。刷新索引或构建资源时会生成 `Assets/FrameWork/Asset/Base/GameResourceAliasTable.json`，使同名文本、音效、图片、预制体按请求类型分别加载。移动或新增同名资源后，请刷新资源索引。同名且同类型时请使用完整资源路径。
 
 ## 8. Actor 与 UI
 
@@ -321,7 +325,7 @@ await FrameWork.Tool.LoadAllXlsx();
 
 业务规则通过 `NetworkIntegration` 接入，包括错误提示、首次登录的新手房间、地图准备、生成物配置、Spine 动画抑制及父节点解析。框架不会自动推断项目的关卡、掉落、UI 或布局规则。
 
-Game 项目的 GameEntry 已配置这些业务钩子。不要使用独立框架的示例入口直接覆盖它。协议及服务端有变更时，需要另外确认客户端、服务端版本兼容；同步 Unity 框架不等于同步服务端。
+游戏项目可在 `GameEntry` 中设置这些业务钩子。`ServerTime` 从网络响应校时，未同步时使用本机 UTC，按 UTC+8 计算游戏日期。`GameNet` 保留 HTTP、WebSocket 和原生传输模式。服务端需单独构建部署。
 
 ## 11. 跨平台视频播放
 
@@ -397,7 +401,7 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 
 ## 14. 验证与常见问题
 
-可执行 `FrameWork/验证/检查热更新边界`，检查启动壳、业务程序集依赖及启动场景。Game 项目另有 `FrameWork/验证/编译当前平台 Player 脚本` 工具。
+可在控制台的“校验与诊断”页运行项目资源检查、热更新边界检查、启动检查或编译当前平台 Player 脚本。
 
 编辑器运行通过，只能说明编辑器路径正常；正式发布仍需检查 WebGL/IL2CPP 的脚本编译、原生构建和真实运行。
 
@@ -410,7 +414,7 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 | 提示 Config 未初始化 | 在业务代码访问配置前等待 `Config.InitializeAsync()` |
 | UI 或 Actor 的 GameObject 为空 | 等待 `Initialization` 或 `UiManager.InitAsync`，并检查真实初始化异常 |
 | WebGL 同步加载异常 | 改用异步加载，或先预加载同类型资源 |
-| YooAsset 地址重复 | 处理同名资源；Game 使用项目专用地址规则和兼容表 |
+| YooAsset 地址重复 | 刷新索引，检查收集器的地址规则和同名同类型资源的完整路径 |
 | 发布提示客户端输入已变化 | 重新准备客户端基线，不要直接沿用旧 AOT 元数据 |
 | 修改框架后游戏画面没有变化 | 程序集、异步初始化、资源和发布检查等底层更新不会自动改变业务界面 |
 
@@ -423,7 +427,7 @@ Publish/<平台>/<客户端基线ID>/<资源包名>/
 - 框架差异同步后，至少检查编辑器编译、目标平台 Player 编译、热更新边界及启动流程。
 - `Library`、`Temp` 和验证输出属于生成内容；资源和脚本的 `.meta` 属于引用身份，应正确保留。
 
-Game 项目的历史迁移说明见根目录 `FRAMEWORK_MIGRATION.md`，最近一次同步说明见 `FRAMEWORK_SYNC_20261028.md`。当前程序集结构以本文及最新源码为准。
+旧版同步记录保留在 `Sync/20261028`。迁移方向和版本不同，请勿直接重跑历史同步脚本。
 
 ## 16. 编辑器依赖与原生插件
 

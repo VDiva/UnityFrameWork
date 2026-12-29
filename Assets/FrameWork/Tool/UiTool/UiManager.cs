@@ -57,6 +57,9 @@ namespace FrameWork
             DefaultAutoDestroyDelaySeconds = 60f;
             AutoUnloadMemoryOnAutoDestroy = true;
             AutoUnloadUnityResourcesOnAutoDestroy = false;
+            OnUiOpened = null;
+            OnGameplayPauseChanged = null;
+            _normalUiVisible = false;
             TipsHandler = null;
             UiFxHandler = null;
         }
@@ -154,6 +157,29 @@ namespace FrameWork
             {
                 await OpenUi(type, objs);
             }
+        }
+
+        public static event Action<string> OnUiOpened;
+
+        /// <summary>首个普通窗口打开时通知暂停，最后一个关闭时通知恢复；实际游戏速度由接入项目控制。</summary>
+        public static event Action<bool> OnGameplayPauseChanged;
+        private static bool _normalUiVisible;
+
+        private static void RefreshGameplayPause()
+        {
+            bool visible = false;
+            foreach (int index in _uiList)
+            {
+                if (_typesDic.TryGetValue(index, out var type) && GetModeAttribute(type)?.Mode == Mode.Normal)
+                {
+                    visible = true;
+                    break;
+                }
+            }
+            if (visible == _normalUiVisible) return;
+            _normalUiVisible = visible;
+            try { OnGameplayPauseChanged?.Invoke(visible); }
+            catch (Exception error) { Debug.LogException(error); }
         }
 
         public static async UniTask<T> OpenUi<T>(object[] objs = null) where T : UiActor
@@ -381,7 +407,13 @@ namespace FrameWork
                 finally
                 {
                     if (IsCurrentOpen(type, completion)) _loadingUi.Remove(type);
+                    if (result != null) RefreshGameplayPause();
                     completion.TrySetResult(result); // 保留原有打开失败返回 null 的约定。
+                    if (result != null)
+                    {
+                        try { OnUiOpened?.Invoke(type.Name); }
+                        catch (Exception error) { Debug.LogException(error); }
+                    }
                 }
             }
         }
@@ -394,7 +426,7 @@ namespace FrameWork
             {
                 _uiDic.Remove(type);
                 _typesDic.Remove(actor.GetIndex());
-                _uiList.Remove(actor.GetIndex());
+                if (_uiList.Remove(actor.GetIndex())) RefreshGameplayPause();
             }
         }
 
@@ -425,6 +457,7 @@ namespace FrameWork
                 finally
                 {
                     if (uiActor.GetGameObject() != null) uiActor.SetActive(false);
+                    RefreshGameplayPause();
                 }
                 if (GetLiveUi(type) != null)
                     ScheduleAutoDestroy(type);
@@ -549,19 +582,22 @@ namespace FrameWork
             return layer;
         }
 
-        public static bool IsCanPlay()
+        public static bool IsCanPlay() => IsCanPlay(null);
+
+        public static bool IsCanPlay(UiActor closingUi)
         {
             var nor = GetTransform(Mode.Normal);
             var count = 0;
             for (int i = 0; i < nor.childCount; i++)
             {
-                if (nor.GetChild(i).gameObject.activeSelf)
+                if (nor.GetChild(i).gameObject.activeSelf &&
+                    (closingUi == null || nor.GetChild(i).gameObject != closingUi.GetGameObject()))
                 {
                     count += 1;
                 }
             }
 
-            return count <= 1;
+            return closingUi != null ? count == 0 : count <= 1;
         }
 
         // 提示样式和特效对象池由接入项目提供。

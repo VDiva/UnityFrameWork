@@ -117,6 +117,14 @@ namespace FrameWork.Editor
                     !SettingsUtil.HotUpdateAssemblyNamesExcludePreserved.Contains("FrameWork.Runtime"), "框架业务和游戏逻辑已合并到 HotUpdate");
                 var dlls = FrameworkHotUpdateLayout.OrderedDlls();
                 Check(dlls.Contains("HotUpdate.dll") && !dlls.Contains("FrameWork.Runtime.dll"), "不再发布独立的 FrameWork.Runtime.dll，AOT 无反向依赖");
+                var channel = FrameworkHotUpdateLayout.GetActiveChannel();
+                foreach (string platform in new[] { FrameworkHotUpdateLayout.ChannelWeChat, FrameworkHotUpdateLayout.ChannelDouYin })
+                {
+                    string platformDll = $"HotUpdate.{platform}.dll";
+                    Check(dlls.Contains(platformDll) == (channel == platform), $"热更新程序集与 {platform} 渠道状态一致");
+                    if (channel == platform)
+                        Check(Array.IndexOf(dlls, "HotUpdate.dll") < Array.IndexOf(dlls, platformDll), "平台程序集在主热更新程序集之后加载");
+                }
                 FrameworkHotUpdateLayout.ValidateBootScene();
                 result.passed.Add("启动场景及其预制体未提前引用业务脚本");
                 var inputs = new List<ReleaseFile>();
@@ -130,6 +138,22 @@ namespace FrameWork.Editor
                     !paths.Contains(FrameworkIntegrationEditor.DllDirectory + "/HotUpdate.dll.bytes"), "旧框架 DLL 已移除，统一热更新 DLL 不参与 AOT 指纹");
                 Check(!paths.Contains(Config.AssetPath) && AssetDatabase.LoadAssetAtPath<ConfigData>(Config.AssetPath) != null &&
                     !File.Exists("Assets/FrameWork/Resources/ConfigData.asset"), "业务配置已迁入 YooAsset，不再嵌入 Resources");
+                Check(paths.Contains("ProjectSettings/ProjectSettings.asset"), "客户端构建设置仍受基线保护");
+                var testSources = new HashSet<string>();
+                var testDlls = FrameworkHotUpdateLayout.AssemblyNames();
+                bool Includes(string relative) => ClientBaselineInputPolicy.Includes(
+                    FrameworkIntegrationEditor.DllDirectory + "/" + relative, testSources, testDlls, "WeChat");
+                Check(Includes("Aot_WeChat/Aot_WeChat__System.dll.bytes") &&
+                    !Includes("Aot_DouYin/Aot_DouYin__System.dll.bytes") &&
+                    !Includes("Aot_Default/Aot_Default__System.dll.bytes.meta") &&
+                    !Includes("Platform_DouYin/HotUpdate.DouYin.dll.bytes") &&
+                    !Includes("Platform_WeChat/HotUpdate.WeChat.dll.bytes.meta"), "仅当前渠道的 AOT 元数据参与指纹");
+                bool Collects(string relative) => ActiveChannelDllFilter.Includes(
+                    FrameworkIntegrationEditor.DllDirectory + "/" + relative, "WeChat");
+                Check(Collects("HotUpdate.dll.bytes") && Collects("Platform_WeChat/HotUpdate.WeChat.dll.bytes") &&
+                    Collects("Aot_WeChat/Aot_WeChat__System.dll.bytes") &&
+                    !Collects("Platform_DouYin/HotUpdate.DouYin.dll.bytes") &&
+                    !Collects("Aot_Default/Aot_Default__System.dll.bytes"), "DLL 收集器跳过其他渠道的资源");
                 Check(fingerprint == FrameworkReleaseEditor.Fingerprint(), "基线指纹重复计算一致");
                 result.success = true;
             }

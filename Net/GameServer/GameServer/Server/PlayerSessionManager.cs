@@ -7,7 +7,6 @@ namespace WebSocketDemo
     public class PlayerSessionManager : IDisposable
     {
         private const int MaxOnlineSessions = 2000;
-        private const int BroadcastConcurrency = 64;
         private static readonly TimeSpan BoundIdleTimeout = TimeSpan.FromMinutes(10);
 
         private static readonly Lazy<PlayerSessionManager> _instance =
@@ -321,23 +320,12 @@ namespace WebSocketDemo
 
         public async Task BroadcastAsync(string message)
         {
-            using var concurrency = new SemaphoreSlim(BroadcastConcurrency, BroadcastConcurrency);
-            var tasks = _sessions.Values
-                .Where(s => s.IsConnected)
-                .Select(async session =>
-                {
-                    await concurrency.WaitAsync();
-                    try
-                    {
-                        await session.SendMessageAsync(message);
-                    }
-                    finally
-                    {
-                        concurrency.Release();
-                    }
-                });
-
-            await Task.WhenAll(tasks);
+            foreach (var entry in _sessions)
+            {
+                PlayerSession session = entry.Value;
+                if (session.IsConnected)
+                    await session.SendMessageAsync(message);
+            }
         }
 
         /// <summary>向所有已登录连接广播二进制消息，可排除发送者自身。</summary>
@@ -597,8 +585,9 @@ namespace WebSocketDemo
                 await UpdateLobbyAoiAsync(sender);
                 DeferredMessagePacket? legacyBytes = null;
                 DeferredMessagePacket? compactBytes = null;
-                foreach (uint objectId in sender.VisibleNetworkObjects.Keys)
+                foreach (var visible in sender.VisibleNetworkObjects)
                 {
+                    uint objectId = visible.Key;
                     if (!_lobbySubjects.TryGetValue(objectId, out PlayerSession? observer) ||
                         !observer.IsConnected || observer.PlayerId == sender.PlayerId)
                         continue;
@@ -626,11 +615,13 @@ namespace WebSocketDemo
             }
             else
             {
-                if (!HasRoomObserver(sender.NetworkRoomId, sender.PlayerId)) return;
+                ConcurrentDictionary<string, PlayerSession>? roomSessions = GetSessionMapForRoom(sender.NetworkRoomId);
+                if (roomSessions == null || !HasRoomObserver(sender.NetworkRoomId, sender.PlayerId)) return;
                 DeferredMessagePacket? legacyBytes = null;
                 DeferredMessagePacket? compactBytes = null;
-                foreach (PlayerSession receiver in SessionsForRoom(sender.NetworkRoomId))
+                foreach (var entry in roomSessions)
                 {
+                    PlayerSession receiver = entry.Value;
                     if (!receiver.IsConnected || string.IsNullOrWhiteSpace(receiver.UserId) ||
                         receiver.PlayerId == sender.PlayerId ||
                         receiver.ServerId != sender.ServerId ||

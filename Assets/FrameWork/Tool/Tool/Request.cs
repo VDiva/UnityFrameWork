@@ -95,16 +95,29 @@ namespace FrameWork
         {
             if (_httpMethods != Methods.Get || !Uri.TryCreate(_url, UriKind.Absolute, out var uri) ||
                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return null;
-            using var request = UnityWebRequestTexture.GetTexture(_url);
             if (TimeoutSeconds < 0) throw new ArgumentOutOfRangeException(nameof(TimeoutSeconds));
+            using var request = UnityWebRequestTexture.GetTexture(_url);
             request.timeout = TimeoutSeconds;
-            await request.SendWebRequest();
-            if (request.result != UnityWebRequest.Result.Success)
+            try
             {
-                Debug.LogWarning($"头像下载失败: {request.error}, url={_url}");
+                await request.SendWebRequest();
+                if (request.result != UnityWebRequest.Result.Success)
+                {
+                    Debug.LogWarning($"图片下载失败: {request.error}");
+                    return null;
+                }
+                return DownloadHandlerTexture.GetContent(request);
+            }
+            catch (UnityWebRequestException ex)
+            {
+                Debug.LogWarning($"图片下载失败: {ex.Error} (HTTP {ex.ResponseCode})");
                 return null;
             }
-            return DownloadHandlerTexture.GetContent(request);
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"图片下载异常: {ex.Message}");
+                return null;
+            }
         }
     }
 }

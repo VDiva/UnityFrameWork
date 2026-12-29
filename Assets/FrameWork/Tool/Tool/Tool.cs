@@ -656,14 +656,14 @@ namespace FrameWork
         
         
         
-        public static DateTime StartDate { get; set; } = DateTime.Today;
+        public static DateTime StartDate { get; set; } = DateTimeOffset.UtcNow.ToOffset(ServerTime.GameTimeZoneOffset).Date;
         private static DateTime _startDate => StartDate;
         /// <summary>
         /// 获取从起始日期到今天的累计天数和周数
         /// </summary>
         public static void GetAccumulatedDaysAndWeeks(out int totalDays, out int totalWeeks)
         {
-            DateTime today = DateTime.Now;
+            DateTime today = ServerTime.GameNow;
         
             // 计算累计天数
             TimeSpan diff = today - _startDate;
@@ -678,7 +678,7 @@ namespace FrameWork
 
         public static int GetDay()
         {
-            DateTime today = DateTime.Now;
+            DateTime today = ServerTime.GameNow;
         
             // 计算累计天数
             TimeSpan diff = today - _startDate;
@@ -687,10 +687,10 @@ namespace FrameWork
         
         public static int GetWeek()
         {
-            DateTime today = DateTime.Now;
+            DateTime today = ServerTime.GameNow;
             // 计算累计天数
             TimeSpan diff = today - _startDate;
-            return diff.Days / 7;; // 总天数（不包括今天）或 +1 包括今天
+            return diff.Days / 7; // 总天数（不包括今天）或 +1 包括今天
         }
     
         public static T GetListIndex<T>(this List<T> list, int index)
@@ -721,23 +721,48 @@ namespace FrameWork
         }
 
 
+        /// <summary>在调用 LoadAllXlsx 前添加需要延迟加载的 ScriptableObject 表地址，默认全部预加载。</summary>
+        public static readonly HashSet<string> DeferredXlsxAssets = new HashSet<string>(StringComparer.Ordinal);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetDeferredXlsxAssets() => DeferredXlsxAssets.Clear();
+
         public static async UniTask LoadAllXlsx()
         {
             await ABMrg.Init();
-            if (ABMrg.Package.IsLocationValid("AllXlsxAssets"))
-            {
-                var manifest = await ABMrg.LoadAsync<TextAsset>("AllXlsxAssets");
-                var addresses = JsonMapper.ToObject<List<string>>(manifest.text);
-                if (addresses != null && addresses.Count > 0)
-                    await ABMrg.PreloadAsync<ScriptableObject>(addresses);
-            }
-            if (ABMrg.Package.IsLocationValid("AllXlsx"))
-            {
-                var manifest = await ABMrg.LoadAsync<TextAsset>("AllXlsx");
-                var addresses = JsonMapper.ToObject<List<string>>(manifest.text);
-                if (addresses != null && addresses.Count > 0)
-                    await ABMrg.PreloadAsync<TextAsset>(addresses);
-            }
+            await UniTask.WhenAll(
+                PreloadXlsxManifestAsync<ScriptableObject>("AllXlsxAssets", DeferredXlsxAssets),
+                PreloadXlsxManifestAsync<TextAsset>("AllXlsx", null));
+        }
+
+        private static async UniTask PreloadXlsxManifestAsync<T>(string manifestName, HashSet<string> deferred)
+        {
+            if (!ABMrg.Package.IsLocationValid(manifestName)) return;
+            var manifest = await ABMrg.LoadAsync<TextAsset>(manifestName);
+            List<string> addresses;
+            try { addresses = JsonMapper.ToObject<List<string>>(manifest.text); }
+            finally { ABMrg.ReleaseAsset<TextAsset>(manifestName); }
+            if (addresses == null || addresses.Count == 0) return;
+            addresses.RemoveAll(address => string.IsNullOrEmpty(address) ||
+                (deferred != null && deferred.Contains(address)) || ABMrg.TryGetLoaded<T>(address, out _));
+            await ABMrg.PreloadAsync<T>(addresses);
+        }
+
+        public static async UniTask EnsureXlsxAssetLoadedAsync(string address)
+        {
+            if (string.IsNullOrWhiteSpace(address) || ABMrg.TryGetLoaded<ScriptableObject>(address, out _)) return;
+            await ABMrg.Init();
+            if (ABMrg.HasAsset<ScriptableObject>(address))
+                await ABMrg.LoadAsync<ScriptableObject>(address);
+        }
+
+        public static async UniTask LoadDeferredXlsxAsync()
+        {
+            if (DeferredXlsxAssets.Count == 0) return;
+            await ABMrg.Init();
+            var pending = DeferredXlsxAssets.Where(address => ABMrg.HasAsset<ScriptableObject>(address) &&
+                !ABMrg.TryGetLoaded<ScriptableObject>(address, out _));
+            await ABMrg.PreloadAsync<ScriptableObject>(pending);
         }
 
         public static T LoadXlsxAsset<T>(string address) where T : ScriptableObject
@@ -749,6 +774,7 @@ namespace FrameWork
         
         public static string LoadXlsx(string key)
         {
+            if (ABMrg.TryGetLoaded<TextAsset>(key, out var cached)) return cached.text;
             var asset = ABMrg.Load<TextAsset>(key);
             if (asset == null)
                 throw new InvalidOperationException("配置表 " + key + " 不可用，请先 await Tool.LoadAllXlsx()。");

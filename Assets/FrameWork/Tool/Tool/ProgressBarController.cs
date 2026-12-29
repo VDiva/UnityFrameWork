@@ -24,6 +24,14 @@ public class ProgressBarController : MonoBehaviour
     public bool autoTest = false;
     public float testSpeed = 0.5f;
 
+    [Header("Damage trail (health bars only)")]
+    public bool enableDamageTrail;
+    public Color damageTrailColor = new Color(1f, 0.7f, 0.25f, 0.85f);
+    public float damageTrailDelay = 0.15f;
+    public float damageTrailSpeed = 1.5f;
+    private float trailProgress;
+    private float trailHoldUntil;
+
     private SpriteRenderer spriteRenderer;
     private MaterialPropertyBlock propertyBlock;
     private int progressPropertyID;
@@ -48,6 +56,7 @@ public class ProgressBarController : MonoBehaviour
         targetProgress = Mathf.Clamp01(targetProgress);
         currentProgress = Mathf.Clamp01(currentProgress);
         lastTargetProgress = targetProgress;
+        trailProgress = currentProgress;
         ApplyProgress();
     }
 
@@ -55,6 +64,7 @@ public class ProgressBarController : MonoBehaviour
     {
         currentProgress = targetProgress;
         lastTargetProgress = targetProgress;
+        trailProgress = currentProgress;
         ApplyProgress();
     }
 
@@ -72,6 +82,13 @@ public class ProgressBarController : MonoBehaviour
             UpdateAnimation();
         }
 
+        if (enableDamageTrail && Application.isPlaying && trailProgress != currentProgress &&
+            Time.unscaledTime >= trailHoldUntil)
+        {
+            trailProgress = Mathf.MoveTowards(trailProgress, currentProgress, Mathf.Max(0.01f, damageTrailSpeed) * Time.unscaledDeltaTime);
+            ApplyProgress();
+        }
+
         // 自动测试
         if (autoTest)
         {
@@ -87,6 +104,20 @@ public class ProgressBarController : MonoBehaviour
     {
         targetProgress = Mathf.Clamp01(value);
         lastTargetProgress = targetProgress;
+
+        if (enableDamageTrail)
+        {
+            if (useAnimation && enableAnimation && targetProgress < currentProgress)
+            {
+                trailProgress = Mathf.Max(trailProgress, currentProgress);
+                trailHoldUntil = Time.unscaledTime + Mathf.Max(0, damageTrailDelay);
+            }
+            else trailProgress = targetProgress;
+            currentProgress = targetProgress;
+            isAnimating = false;
+            ApplyProgress();
+            return;
+        }
 
         // 如果值相同，不重新动画
         if (Mathf.Approximately(currentProgress, targetProgress))
@@ -118,6 +149,8 @@ public class ProgressBarController : MonoBehaviour
     {
         targetProgress = Mathf.Clamp01(value);
         currentProgress = targetProgress;
+        trailProgress = currentProgress;
+        lastTargetProgress = targetProgress;
         isAnimating = false;
         ApplyProgress();
     }
@@ -161,6 +194,8 @@ public class ProgressBarController : MonoBehaviour
 
         spriteRenderer.GetPropertyBlock(propertyBlock);
         propertyBlock.SetFloat(progressPropertyID, currentProgress);
+        propertyBlock.SetFloat("_TrailProgress", enableDamageTrail ? Mathf.Max(currentProgress, trailProgress) : currentProgress);
+        propertyBlock.SetColor("_TrailColor", damageTrailColor);
         propertyBlock.SetFloat(showInactivePropertyID, showInactiveArea ? 1f : 0f);
         propertyBlock.SetColor(inactiveColorPropertyID, inactiveColor);
         spriteRenderer.SetPropertyBlock(propertyBlock);

@@ -25,32 +25,58 @@ namespace FrameWork.Editor
     }
     [Serializable] internal sealed class ClientBaseline
     {
-        public string platform, clientBuildId, aotFingerprint;
+        public string platform, channel, clientBuildId, aotFingerprint;
+        public string[] aotMetadataDlls;
+        public string[] hotUpdateDlls;
         public List<ReleaseFile> inputs;
     }
 
     public static class FrameworkReleaseEditor
     {
-        private const string BaselinePath = "ProjectSettings/FrameWorkReleaseBaseline.json";
+        private const string LegacyBaselinePath = "ProjectSettings/FrameWorkReleaseBaseline.json";
+        private const string ChannelSnapshotRoot = "ProjectSettings/ChannelBaselines";
+        private static readonly string[] ChannelGeneratedFiles =
+        {
+            "Assets/FrameWork/Generated/HybridCLR/AOTGenericReferences.cs",
+            "Assets/FrameWork/Generated/HybridCLR/link.xml"
+        };
+
+        private static string GetChannelBaselinePath(string platform, string channel) =>
+            $"ProjectSettings/FrameWorkReleaseBaseline_{platform}_{channel}.json";
+
+        private static string GetActiveBaselinePath() =>
+            GetChannelBaselinePath(EditorUserBuildSettings.activeBuildTarget.ToString(), FrameworkHotUpdateLayout.GetActiveChannel());
+
+        internal static string ResolveExistingBaselinePath()
+        {
+            string channelPath = GetActiveBaselinePath();
+            if (File.Exists(channelPath))
+                return channelPath;
+            return FrameworkHotUpdateLayout.GetActiveChannel() == FrameworkHotUpdateLayout.ChannelDefault &&
+                File.Exists(LegacyBaselinePath) ? LegacyBaselinePath : null;
+        }
+
         public static string Fingerprint() => Fingerprint(null);
 
         internal static string Fingerprint(List<ReleaseFile> inputs)
         {
+            string activeChannel = FrameworkHotUpdateLayout.GetActiveChannel();
+            string existingBaseline = ResolveExistingBaselinePath();
             // Keep legacy baseline hashes when SDKs only toggle an inactive platform.
-            var reference = File.Exists(BaselinePath)
-                ? JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(BaselinePath)) : null;
+            var reference = existingBaseline != null
+                ? JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(existingBaseline)) : null;
             var referenceInputs = reference?.platform == EditorUserBuildSettings.activeBuildTarget.ToString()
                 ? reference.inputs?.ToDictionary(x => x.path, x => x.sha256) : null;
             var hotSources = FrameworkHotUpdateLayout.SourceFiles();
             var hotDlls = FrameworkHotUpdateLayout.AssemblyNames();
             var included = new HashSet<string>(StringComparer.Ordinal);
-            var builder = new StringBuilder(Application.unityVersion + "\n" + EditorUserBuildSettings.activeBuildTarget + "\n");
-            builder.Append("business-hotupdate-v1\n").Append(string.Join(";", hotDlls.OrderBy(n => n, StringComparer.Ordinal))).Append('\n');
+            var builder = new StringBuilder(Application.unityVersion + "\n" + EditorUserBuildSettings.activeBuildTarget + "\n" + activeChannel + "\n");
+            builder.Append("business-hotupdate-v2\n").Append(string.Join(";", hotDlls.OrderBy(n => n, StringComparer.Ordinal))).Append('\n');
             using var hasher = SHA256.Create();
             foreach (string path in Directory.GetFiles("Assets", "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
             {
                 string normalized = path.Replace('\\', '/');
-                if (!ClientBaselineInputPolicy.Includes(normalized, hotSources, hotDlls)) continue;
+                if (!ClientBaselineInputPolicy.Includes(normalized, hotSources, hotDlls, activeChannel)) continue;
                 string hash = Hash(hasher, path);
                 if (EditorUserBuildSettings.activeBuildTarget == BuildTarget.WebGL &&
                     normalized.EndsWith(".a.meta", StringComparison.OrdinalIgnoreCase) &&
@@ -94,20 +120,83 @@ namespace FrameWork.Editor
 
         public static void SaveClientBaseline()
         {
+            string platform = EditorUserBuildSettings.activeBuildTarget.ToString();
+            string channel = FrameworkHotUpdateLayout.GetActiveChannel();
             var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
             var inputs = new List<ReleaseFile>();
             var baseline = new ClientBaseline {
-                platform = EditorUserBuildSettings.activeBuildTarget.ToString(),
-                clientBuildId = boot.clientBuildId, aotFingerprint = Fingerprint(inputs), inputs = inputs
+                platform = platform,
+                channel = channel,
+                clientBuildId = boot.clientBuildId,
+                aotMetadataDlls = boot.aotMetadataDlls,
+                hotUpdateDlls = boot.hotUpdateDlls,
+                aotFingerprint = Fingerprint(inputs),
+                inputs = inputs
             };
-            File.WriteAllText(BaselinePath, JsonUtility.ToJson(baseline, true));
+            File.WriteAllText(GetChannelBaselinePath(platform, channel), JsonUtility.ToJson(baseline, true));
+            SaveChannelGeneratedSnapshot(platform, channel);
+        }
+
+        private static void SaveChannelGeneratedSnapshot(string platform, string channel)
+        {
+            string dir = Path.Combine(ChannelSnapshotRoot, $"{platform}_{channel}");
+            Directory.CreateDirectory(dir);
+            foreach (string path in ChannelGeneratedFiles)
+            {
+                if (File.Exists(path))
+                    File.Copy(path, Path.Combine(dir, Path.GetFileName(path)), true);
+            }
+        }
+
+        /// <summary>切换微信/抖音渠道后，自动恢复该渠道已保存的 AOT 元数据清单、热更 DLL 清单及 HybridCLR 生成文件，避免切渠道破坏基线。</summary>
+        internal static void TryRestoreChannelBootSettings()
+        {
+            string platform = EditorUserBuildSettings.activeBuildTarget.ToString();
+            string channel = FrameworkHotUpdateLayout.GetActiveChannel();
+            string path = GetChannelBaselinePath(platform, channel);
+            var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
+            if (boot == null) return;
+
+            var baseline = File.Exists(path) ? JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(path)) : null;
+            if (baseline == null || baseline.platform != platform || baseline.channel != channel)
+            {
+                // 新渠道不能沿用上一个渠道的 DLL 清单和发布路径。
+                boot.hotUpdateDlls = HybridCLR.SettingsUtil.HotUpdateAssemblyNamesExcludePreserved.Select(name => name + ".dll").ToArray();
+                boot.aotMetadataDlls = Array.Empty<string>();
+                boot.clientBuildId = Guid.NewGuid().ToString("N");
+                EditorUtility.SetDirty(boot);
+                AssetDatabase.SaveAssetIfDirty(boot);
+                Debug.Log($"[客户端基线] {platform}/{channel} 尚未准备基线，请先准备客户端。");
+                return;
+            }
+
+            boot.aotMetadataDlls = baseline.aotMetadataDlls ?? Array.Empty<string>();
+            boot.hotUpdateDlls = baseline.hotUpdateDlls ?? Array.Empty<string>();
+            boot.clientBuildId = baseline.clientBuildId;
+            EditorUtility.SetDirty(boot);
+            AssetDatabase.SaveAssetIfDirty(boot);
+
+            string snapshotDir = Path.Combine(ChannelSnapshotRoot, $"{platform}_{channel}");
+            if (Directory.Exists(snapshotDir))
+            {
+                foreach (string target in ChannelGeneratedFiles)
+                {
+                    string backup = Path.Combine(snapshotDir, Path.GetFileName(target));
+                    if (File.Exists(backup))
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        File.Copy(backup, target, true);
+                    }
+                }
+            }
         }
 
         internal static bool CanReuseClientBaseline(out string reason)
         {
             reason = "尚未生成客户端基线";
-            if (!File.Exists(BaselinePath)) return false;
-            var baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(BaselinePath));
+            string baselineFile = ResolveExistingBaselinePath();
+            if (baselineFile == null) return false;
+            var baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(baselineFile));
             var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
             if (baseline == null || boot == null || string.IsNullOrEmpty(boot.clientBuildId) ||
                 baseline.clientBuildId != boot.clientBuildId)
@@ -120,13 +209,19 @@ namespace FrameWork.Editor
                 reason = $"构建平台已变化：{baseline.platform} → {EditorUserBuildSettings.activeBuildTarget}";
                 return false;
             }
+            string activeChannel = FrameworkHotUpdateLayout.GetActiveChannel();
+            if (!string.IsNullOrEmpty(baseline.channel) && baseline.channel != activeChannel)
+            {
+                reason = $"小游戏渠道已变化：{baseline.channel} → {activeChannel}";
+                return false;
+            }
             if (boot.aotMetadataDlls == null || boot.aotMetadataDlls.Length == 0)
             {
                 reason = "AOT 元数据清单为空：" + FrameworkIntegrationEditor.BootSettingsPath;
                 return false;
             }
             var missingMetadata = boot.aotMetadataDlls
-                .Select(dll => Path.Combine(FrameworkIntegrationEditor.DllDirectory, dll + ".bytes").Replace('\\', '/'))
+                .Select(dll => FrameworkHotUpdateLayout.ResolveAotMetadataFilePath(dll, activeChannel))
                 .Where(path => !File.Exists(path)).ToArray();
             if (missingMetadata.Length > 0)
             {
@@ -136,7 +231,7 @@ namespace FrameWork.Editor
             var inputs = new List<ReleaseFile>();
             if (baseline.aotFingerprint == Fingerprint(inputs))
             {
-                reason = "客户端输入未变化，复用现有 AOT 和客户端 ID";
+                reason = $"客户端输入未变化（{activeChannel}），复用现有 AOT 和客户端 ID";
                 return true;
             }
             reason = DescribeInputChanges(baseline.inputs, inputs);
@@ -165,6 +260,28 @@ namespace FrameWork.Editor
         [MenuItem("FrameWork/发布/发布热更新版本（DLL 和资源）")]
         [MenuItem("FrameWork/YooAsset/发布资源版本")]
         public static void OpenReleaseWindow() => EditorWindow.GetWindow<FrameworkReleaseWindow>(true, "发布热更新版本");
+
+        /// <summary>主动为当前渠道分配全新的 clientBuildId，并同步写入当前渠道基线文件（无需重编 AOT，避免误覆盖线上旧包 CDN）。</summary>
+        public static string RotateClientBuildId()
+        {
+            var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
+            if (boot == null)
+                throw new InvalidOperationException("找不到 FrameworkBootSettings，请先初始化框架。");
+
+            // 只允许对已验证的 AOT 基线轮换 ID，不能借此认可尚未重新编译的 AOT 改动。
+            bool hotUpdate = HybridCLR.Settings.HybridCLRSettings.instance.enable;
+            if (hotUpdate && !CanReuseClientBaseline(out string reason))
+                throw new InvalidOperationException("请先准备客户端基线：" + reason);
+            string oldId = boot.clientBuildId;
+            string newId = Guid.NewGuid().ToString("N");
+            boot.clientBuildId = newId;
+            EditorUtility.SetDirty(boot);
+            AssetDatabase.SaveAssetIfDirty(boot);
+
+            if (hotUpdate) SaveClientBaseline();
+            Debug.Log($"[客户端基线] 已为渠道 {FrameworkHotUpdateLayout.GetActiveChannel()} 更换新 ClientBuildId：{oldId} → {newId}");
+            return newId;
+        }
 
         [MenuItem("FrameWork/YooAsset/准备新的客户端（无热更：新 ID + 构建发布资源）")]
         public static void RegenerateClientBuildId()
@@ -200,8 +317,9 @@ namespace FrameWork.Editor
             ClientBaseline baseline;
             if (hybridClr)
             {
-                if (!File.Exists(BaselinePath)) throw new InvalidOperationException("请先准备新的客户端基线（含 AOT）。");
-                baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(BaselinePath));
+                string baselineFile = ResolveExistingBaselinePath();
+                if (baselineFile == null) throw new InvalidOperationException("请先准备新的客户端基线（含 AOT）。");
+                baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(baselineFile));
                 if (!CanReuseClientBaseline(out string reason))
                     throw new InvalidOperationException("需要重新准备客户端基线和安装包：" + reason);
             }
@@ -216,9 +334,10 @@ namespace FrameWork.Editor
                 Debug.Log("[发布] HybridCLR 未开启，仅发布 YooAsset 资源（不含代码 DLL）。");
             }
             var runtime = AssetDatabase.LoadAssetAtPath<YooResourceSettings>(YooResourceEditor.SettingsPath);
-            string publish = Path.Combine("Publish", baseline.platform, baseline.clientBuildId, runtime.packageName);
+            string activeBuildId = !string.IsNullOrEmpty(boot.clientBuildId) ? boot.clientBuildId : baseline.clientBuildId;
+            string publish = Path.Combine("Publish", baseline.platform, activeBuildId, runtime.packageName);
             string archive = Path.Combine("Publish", "_releases", baseline.platform,
-                baseline.clientBuildId, runtime.packageName, version);
+                activeBuildId, runtime.packageName, version);
             // 兼容尚未迁移的历史存档，仍禁止重复发布旧版本。
             if (Directory.Exists(archive) || Directory.Exists(Path.Combine(publish, "_releases", version)))
                 throw new InvalidOperationException("该版本已发布，请使用新的版本号：" + version);
@@ -231,7 +350,7 @@ namespace FrameWork.Editor
             }
             var result = YooResourceEditor.Build(version);
             var manifest = new FrameworkReleaseManifest {
-                platform = baseline.platform, clientBuildId = baseline.clientBuildId,
+                platform = baseline.platform, clientBuildId = activeBuildId,
                 packageName = runtime.packageName, resourceVersion = version,
                 unityVersion = Application.unityVersion, createdUtc = DateTime.UtcNow.ToString("o"),
                 aotFingerprint = baseline.aotFingerprint,
@@ -340,7 +459,7 @@ namespace FrameWork.Editor
             _version = EditorGUILayout.TextField("资源版本", _version);
             bool hybridClr = HybridCLR.Settings.HybridCLRSettings.instance.enable;
             EditorGUILayout.HelpBox(hybridClr
-                ? "【HybridCLR 已开启】发布统一的 HotUpdate.dll（框架业务和游戏逻辑）及 YooAsset 资源。只有启动壳、AOT 插件或平台变化才需要新客户端。产物保存在 Publish 目录。"
+                ? "【HybridCLR 已开启】发布 HotUpdate.dll、当前渠道的热更新程序集和 YooAsset 资源。客户端基线变化时需要重新打包。产物保存在 Publish 目录。"
                 : "【HybridCLR 未开启】只发布 YooAsset 纯资源（不含代码 DLL），代码修改需重新打安装包。产物保存在 Publish 目录。",
                 hybridClr ? UnityEditor.MessageType.Info : UnityEditor.MessageType.Warning);
             if (GUILayout.Button(hybridClr ? "编译 DLL 并生成发布文件" : "生成资源发布文件"))

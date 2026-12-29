@@ -81,6 +81,15 @@ namespace FrameWork.Net.CodeGen
                 using AssemblyDefinition assembly = AssemblyDefinition.ReadAssembly(peInput, readerParameters);
                 ModuleDefinition module = assembly.MainModule;
 
+                // 若程序集内不包含任何 [ClientRpc] 或 [SyncVar]（例如 HotUpdate.WeChat / HotUpdate.DouYin 平台薄层），
+                // 直接跳过改写，避免在空程序集或未引用 HotUpdate 类型时误报 NETRPC001。
+                bool hasRpcOrSyncVar = GetAllTypes(module).Any(t =>
+                    t.Fields.Any(f => !f.IsStatic && f.CustomAttributes.Any(a => a.AttributeType.FullName == SyncVarAttributeFullName)) ||
+                    t.Methods.Any(m => !m.Name.StartsWith(GeneratedPrefix, StringComparison.Ordinal) &&
+                        m.CustomAttributes.Any(a => a.AttributeType.FullName == RpcAttributeFullName)));
+                if (!hasRpcOrSyncVar)
+                    return new ILPostProcessResult(null, diagnostics);
+
                 TypeDefinition dispatcher = FindType(module, DispatcherFullName);
                 if (dispatcher == null)
                 {

@@ -104,7 +104,7 @@ namespace FrameWork
         
         public static T ToEnum<T>(this string v) where T : struct, Enum
         {
-            return Enum.Parse<T>(v);
+            return Enum.TryParse<T>(v, out var value) ? value : default;
         }
         
         public static float ToFloat(this string v)

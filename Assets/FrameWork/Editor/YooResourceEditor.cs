@@ -24,7 +24,7 @@ namespace FrameWork.Editor
             }
             try
             {
-                EditorUtility.DisplayProgressBar("刷新资源索引", "扫描资源并更新收集路径…", 0.2f);
+                EditorUtility.DisplayProgressBar("刷新资源索引", "扫描资源并更新收集路径与地址别名…", 0.2f);
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                 Configure();
                 AssetDatabase.SaveAssets();
@@ -47,7 +47,7 @@ namespace FrameWork.Editor
             bool createdFolder = false;
             if (!Directory.Exists("Assets/FrameWork/YooAssetSettings")) { Directory.CreateDirectory("Assets/FrameWork/YooAssetSettings"); createdFolder = true; }
             if (!Directory.Exists("Assets/FrameWork/Resources")) { Directory.CreateDirectory("Assets/FrameWork/Resources"); createdFolder = true; }
-            if (!Directory.Exists(ABEditor.abAssetPath)) { Directory.CreateDirectory(ABEditor.abAssetPath); createdFolder = true; }
+            if (!Directory.Exists(ABEditor.abAssetPath + "/Base")) { Directory.CreateDirectory(ABEditor.abAssetPath + "/Base"); createdFolder = true; }
             if (Directory.GetFiles(ABEditor.abAssetPath).Any(path => !path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("请将 Asset 根目录的资源移到子文件夹：Base 放基础资源，其他目录放按需下载资源。");
             if (createdFolder) AssetDatabase.Refresh();
@@ -57,10 +57,13 @@ namespace FrameWork.Editor
                 runtime = ScriptableObject.CreateInstance<YooResourceSettings>();
                 AssetDatabase.CreateAsset(runtime, SettingsPath);
             }
+            GameResourceAddressRule.Reset();
+            GameResourceAddressRule.WriteAliases();
             var setting = BundleCollectorSettingData.Setting;
             var package = setting.Packages.FirstOrDefault(x => x.PackageName == runtime.packageName)
                 ?? BundleCollectorSettingData.CreatePackage(runtime.packageName);
             package.EnableAddressable = true;
+            package.SupportExtensionless = false;
             var group = package.Groups.FirstOrDefault(x => x.GroupName == "FrameWork")
                 ?? BundleCollectorSettingData.CreateGroup(package, "FrameWork");
             SynchronizeCollectors(group);
@@ -106,6 +109,17 @@ namespace FrameWork.Editor
                     continue;
                 }
                 string guid = AssetDatabase.AssetPathToGUID(path);
+                if ((path == dllRoot || path.StartsWith(dllRoot + "/", StringComparison.Ordinal)) &&
+                    collector.FilterRuleName == nameof(CollectAll))
+                {
+                    collector.FilterRuleName = nameof(ActiveChannelDllFilter);
+                    changed = true;
+                }
+                if (collector.AddressRuleName == nameof(AddressByFileName))
+                {
+                    collector.AddressRuleName = nameof(GameResourceAddressRule);
+                    changed = true;
+                }
                 if (collector.CollectPath != path || collector.CollectorGUID != guid)
                 {
                     collector.CollectPath = path;
@@ -128,9 +142,9 @@ namespace FrameWork.Editor
                     CollectPath = path,
                     CollectorGUID = AssetDatabase.AssetPathToGUID(path),
                     CollectorType = ECollectorType.MainAssetCollector,
-                    AddressRuleName = nameof(AddressByFileName),
+                    AddressRuleName = nameof(GameResourceAddressRule),
                     PackRuleName = nameof(PackDirectory),
-                    FilterRuleName = nameof(CollectAll),
+                    FilterRuleName = path == dllRoot ? nameof(ActiveChannelDllFilter) : nameof(CollectAll),
                     AssetTags = startup ? "startup" : folder
                 });
                 changed = true;
@@ -218,6 +232,7 @@ namespace FrameWork.Editor
             }
             try
             {
+                GameResourceAddressRule.Reset();
                 YooResourceEditor.SynchronizeAssetFolders();
             }
             catch (Exception exception)

@@ -560,6 +560,22 @@ public sealed class NetworkRoomManager
         }
     }
 
+    public bool TryGetEquipmentRollConfig(uint roomId, out bool highQualityEquipmentRoll, out int minQuality)
+    {
+        lock (_gate)
+        {
+            if (_rooms.TryGetValue(roomId, out Room? room))
+            {
+                highQualityEquipmentRoll = room.HighQualityEquipmentRoll;
+                minQuality = room.EquipmentRollMinQuality == 0 ? 3 : room.EquipmentRollMinQuality;
+                return true;
+            }
+        }
+        highQualityEquipmentRoll = false;
+        minQuality = 3;
+        return false;
+    }
+
     public bool TryGetRoomData(uint roomId, string? serverId, out NetworkRoomData data)
     {
         lock (_gate)

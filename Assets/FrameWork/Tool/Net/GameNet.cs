@@ -489,14 +489,13 @@ namespace FrameWork.Net
             if (e.IsText) return;
             try
             {
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            if (msg.MsgType == ProtobufMsgType.Server && msg.ServerMsgType == ServerMsgType.Tips &&
+            var netPlatform = FrameWork.Sdk.MiniGamePlatformBridge.NetLifecycle;
+            if (netPlatform != null && msg.MsgType == ProtobufMsgType.Server && msg.ServerMsgType == ServerMsgType.Tips &&
                 msg.DataDic.ContainsKey("__wechat_session_invalid"))
             {
-                WeChatPlatformMrg.Instance.RetryExpiredSession(_pendingLoginServerId);
+                netPlatform.RetryExpiredSession(_pendingLoginServerId);
                 return;
             }
-#endif
             if (msg.MsgType != ProtobufMsgType.Game)
             {
                 if (msg.ServerMsgType == ServerMsgType.Tips && _loginAwaitingConfirmation &&
@@ -504,7 +503,9 @@ namespace FrameWork.Net
                     (loginErrorCode.Contains("LOGIN", StringComparison.OrdinalIgnoreCase) ||
                      loginErrorCode.Contains("AUTH", StringComparison.OrdinalIgnoreCase) ||
                      loginErrorCode.Contains("WECHAT", StringComparison.OrdinalIgnoreCase) ||
-                     loginErrorCode == "INVALID_PLAYER_ID" || loginErrorCode == "DATABASE_UNAVAILABLE"))
+                     loginErrorCode.Contains("DOUYIN", StringComparison.OrdinalIgnoreCase) ||
+                     loginErrorCode == "ACCOUNT_BANNED" || loginErrorCode == "INVALID_PLAYER_ID" ||
+                     loginErrorCode == "DATABASE_UNAVAILABLE"))
                 {
                     _loginAwaitingConfirmation = false;
                     ++_loginWatchVersion;
@@ -517,11 +518,12 @@ namespace FrameWork.Net
                         ++_loginWatchVersion;
                         _reconnectAttempt = 0;
                         Debug.Log("[GameNet] 服务器登录确认成功");
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-                        msg.DataDic.TryGetValue("__wechat_session", out string sessionToken);
-                        WeChatPlatformMrg.Instance.CacheSession(msg.UserData?.UserId, sessionToken);
-#endif
-                        // 微信登录发送的是临时 code，真正的玩家 ID 以服务端换取的 openid 为准。
+                        if (netPlatform != null)
+                        {
+                            msg.DataDic.TryGetValue("__wechat_session", out string sessionToken);
+                            netPlatform.CacheSession(msg.UserData?.UserId, sessionToken);
+                        }
+                        // 小游戏登录发送的是临时 code，玩家 ID 以服务端返回值为准。
                         if (!string.IsNullOrWhiteSpace(msg.UserData?.UserId))
                             CurrentUserId = msg.UserData.UserId;
                         EventMrg.Trigger((int)msg.MsgType, (int)msg.ServerMsgType, msg.UserData);
@@ -723,9 +725,7 @@ namespace FrameWork.Net
                 _pendingLoginUserId = null;
                 _pendingLoginServerId = null;
                 CurrentUserId = null;
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-                WeChatPlatformMrg.Instance.ClearLoginSession();
-#endif
+                FrameWork.Sdk.MiniGamePlatformBridge.NetLifecycle?.ClearLoginSession();
                 if (FrameWork.Net.Network.NetworkRoomManager.Instance != null)
                     FrameWork.Net.Network.NetworkRoomManager.Instance.ReturnToStartScene();
                 else if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name != FrameWork.Net.Network.NetworkIntegration.LoginSceneName)
@@ -941,9 +941,8 @@ namespace FrameWork.Net
                 Id = userId,
                 ServerId = serverId
             };
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            request.DataDic["__login_provider"] = "wechat";
-#endif
+            if (!string.IsNullOrEmpty(FrameWork.Sdk.MiniGamePlatformBridge.LoginProvider))
+                request.DataDic["__login_provider"] = FrameWork.Sdk.MiniGamePlatformBridge.LoginProvider;
             Msg response = await RequestAsync(request, timeoutSeconds);
             if (!string.IsNullOrWhiteSpace(response.UserData?.UserId))
                 CurrentUserId = response.UserData.UserId;
@@ -1172,6 +1171,8 @@ namespace FrameWork.Net
                     throw new InvalidOperationException("测量期间连接已变化。");
                 var sample = new ServerLatencySample(
                     (float)((Time.realtimeSinceStartupAsDouble - startedAt) * 1000.0), response);
+                if (sample.ServerTimeMs > 0)
+                    ServerTime.SyncFromServerUtcMs(sample.ServerTimeMs, sample.RttMs * 0.001);
                 FrameWork.Net.Network.NetworkQualityMonitor.RecordLatencySample(sample, Time.unscaledTimeAsDouble);
                 return sample;
             }
@@ -1189,12 +1190,15 @@ namespace FrameWork.Net
             int generation = ConnectionGeneration;
             var request = new Msg { GameMsgType = GameMsgType.GetServerList };
             request.DataDic[ServerVersionQueryKey] = "1";
+            double startedAt = Time.realtimeSinceStartupAsDouble;
             var response = await RequestAsync(request, 10f);
             if (!IsConnected || _manualDisconnect || !ReferenceEquals(transport, _transport) || generation != ConnectionGeneration)
                 throw new InvalidOperationException("版本校验期间连接已变化，请重新检测。");
             if (!response.DataDic.ContainsKey(ServerVersionQueryKey) ||
                 !response.DataDic.TryGetValue("__server_version", out string version) || string.IsNullOrWhiteSpace(version))
                 throw new InvalidOperationException("服务器未返回版本，请部署支持版本校验的服务端。");
+            if (response.DataDic.TryGetValue("__server_time_ms", out var rawTime) && long.TryParse(rawTime, out long utcMs))
+                ServerTime.SyncFromServerUtcMs(utcMs, Time.realtimeSinceStartupAsDouble - startedAt);
             return version.Trim();
         }
 
@@ -1316,23 +1320,30 @@ namespace FrameWork.Net
 
         private static void SendLogin(string userId,string serverId)
         {
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            SendVersionCheckedLoginAsync(userId, serverId).Forget(exception =>
+            if (FrameWork.Sdk.MiniGamePlatformBridge.NetLifecycle != null)
             {
-                Debug.LogException(exception);
-                OnLoginFailed?.Invoke("版本检测失败，请重试。");
-            });
-#else
-            SendLoginCore(userId, serverId);
-#endif
+                SendVersionCheckedLoginAsync(userId, serverId).Forget(exception =>
+                {
+                    Debug.LogException(exception);
+                    OnLoginFailed?.Invoke("版本检测失败，请重试。");
+                });
+            }
+            else
+            {
+                SendLoginCore(userId, serverId);
+            }
         }
 
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
         private static async UniTask SendVersionCheckedLoginAsync(string userId, string serverId)
         {
             var transport = _transport;
             int attempt = ++_loginWatchVersion;
-            var platform = WeChatPlatformMrg.Instance;
+            var platform = FrameWork.Sdk.MiniGamePlatformBridge.NetLifecycle;
+            if (platform == null)
+            {
+                SendLoginCore(userId, serverId);
+                return;
+            }
             bool passed = await platform.CheckClientVersionAsync();
             if (!passed)
             {
@@ -1343,7 +1354,6 @@ namespace FrameWork.Net
             if (attempt != _loginWatchVersion || !ReferenceEquals(transport, _transport) || !IsConnected || _manualDisconnect) return;
             SendLoginCore(userId, serverId);
         }
-#endif
 
         private static void SendLoginCore(string userId,string serverId)
         {
@@ -1354,11 +1364,13 @@ namespace FrameWork.Net
             msg.GameMsgType = GameMsgType.Login;
             msg.Id=userId;
             msg.ServerId = serverId;
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            msg.DataDic["__login_provider"] = "wechat";
-            if (WeChatPlatformMrg.Instance.TryGetSession(userId, out string sessionToken))
-                msg.DataDic["__wechat_session"] = sessionToken;
-#endif
+            if (!string.IsNullOrEmpty(FrameWork.Sdk.MiniGamePlatformBridge.LoginProvider))
+            {
+                msg.DataDic["__login_provider"] = FrameWork.Sdk.MiniGamePlatformBridge.LoginProvider;
+                var platform = FrameWork.Sdk.MiniGamePlatformBridge.NetLifecycle;
+                if (platform != null && platform.TryGetSession(userId, out string sessionToken))
+                    msg.DataDic["__wechat_session"] = sessionToken;
+            }
             Send(msg);
         }
 
@@ -1411,6 +1423,11 @@ namespace FrameWork.Net
 
         public static void UpdateRank(RankData rankData, RankType rankType = RankType.Nor)
         {
+            if (PlayerAccessBootstrap.IsWhitelisted)
+            {
+                Debug.LogWarning($"[Rank] 当前账号处于白名单，跳过上传排行榜：level={rankData?.Level}, time={rankData?.LevelTime}");
+                return;
+            }
             var msg=new Msg()
             {
                 MsgType = ProtobufMsgType.Game,

@@ -25,17 +25,25 @@ public static class WeChatLoginService
         return RandomNumberGenerator.GetBytes(32);
     }
 
-    public static string CreateSessionToken(string openId)
+    // 保持原微信会话格式；抖音的签名包含渠道，不能跨渠道续登。
+    private static byte[] SignSession(string payload, bool douYin) =>
+        HMACSHA256.HashData(SessionSigningKey, Encoding.UTF8.GetBytes(douYin ? "douyin:" + payload : payload));
+
+    public static string CreateSessionToken(string openId) => CreateSessionToken(openId, false);
+
+    internal static string CreateSessionToken(string openId, bool douYin)
     {
         string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(openId)) + "." +
             DateTimeOffset.UtcNow.AddHours(24).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        return payload + "." + Convert.ToBase64String(
-            HMACSHA256.HashData(SessionSigningKey, Encoding.UTF8.GetBytes(payload)));
+        return payload + "." + Convert.ToBase64String(SignSession(payload, douYin));
     }
 
-    public static WeChatLoginResult ValidateSessionToken(string token, string openId)
+    public static WeChatLoginResult ValidateSessionToken(string token, string openId) =>
+        ValidateSessionToken(token, openId, false);
+
+    internal static WeChatLoginResult ValidateSessionToken(string token, string openId, bool douYin)
     {
-        var invalid = Failure("WECHAT_SESSION_EXPIRED", "登录会话已失效，请重新登录。");
+        var invalid = Failure(douYin ? "DOUYIN_SESSION_EXPIRED" : "WECHAT_SESSION_EXPIRED", "登录会话已失效，请重新登录。");
         if (string.IsNullOrWhiteSpace(token) || token.Length > 1024) return invalid;
         string[] parts = token.Split('.');
         if (parts.Length != 3 || !long.TryParse(parts[1], NumberStyles.None,
@@ -43,8 +51,7 @@ public static class WeChatLoginService
             expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return invalid;
         try
         {
-            byte[] expected = HMACSHA256.HashData(SessionSigningKey,
-                Encoding.UTF8.GetBytes(parts[0] + "." + parts[1]));
+            byte[] expected = SignSession(parts[0] + "." + parts[1], douYin);
             if (!CryptographicOperations.FixedTimeEquals(expected, Convert.FromBase64String(parts[2])))
                 return invalid;
             string verifiedId = Encoding.UTF8.GetString(Convert.FromBase64String(parts[0]));
@@ -76,7 +83,7 @@ public static class WeChatLoginService
             "Authentication:AllowInsecureDevelopmentLogin", "ALLOW_INSECURE_DEVELOPMENT_LOGIN"), out bool enabled) && enabled;
     }
 
-    private static string ReadSetting(IConfiguration configuration, string key, string envKey)
+    internal static string ReadSetting(IConfiguration configuration, string key, string envKey)
     {
         string? configured = configuration[key];
         return !string.IsNullOrWhiteSpace(configured)
@@ -104,7 +111,7 @@ public static class WeChatLoginService
                 return Failure("WECHAT_EMPTY_RESPONSE", "微信登录服务没有返回数据。");
             if (response.ErrorCode != 0 || string.IsNullOrWhiteSpace(response.OpenId))
             {
-                Console.WriteLine($"WeChat code exchange failed: {response.ErrorCode}, {response.ErrorMessage}");
+                Console.WriteLine($"WeChat code exchange failed: {response.ErrorCode}");
                 return Failure("WECHAT_LOGIN_FAILED", "微信登录凭证校验失败，请重新登录。");
             }
 
@@ -112,7 +119,7 @@ public static class WeChatLoginService
         }
         catch (Exception exception)
         {
-            Console.WriteLine($"WeChat code exchange request failed: {exception.Message}");
+            Console.WriteLine($"WeChat code exchange request failed: {exception.GetType().Name}");
             return Failure("WECHAT_SERVICE_UNAVAILABLE", "微信登录服务暂时不可用。");
         }
     }

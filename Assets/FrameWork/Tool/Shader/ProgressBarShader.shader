@@ -7,6 +7,8 @@ Shader "Custom/ProgressBarShader"
     {
         [PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
+        _TrailProgress ("Damage Trail", Range(0,1)) = 0
+        _TrailColor ("Damage Trail Color", Color) = (1,0.7,0.25,0.85)
         _Progress ("Progress", Range(0, 1)) = 1.0
         
         // 可选：未进度区域显示半透明遮罩（默认完全透明）
@@ -86,6 +88,8 @@ Shader "Custom/ProgressBarShader"
             float4 _MainTex_ST;
             
             float _Progress;
+            float _TrailProgress;
+            fixed4 _TrailColor;
             float _ShowInactiveArea;
             fixed4 _InactiveColor;
 
@@ -115,7 +119,12 @@ Shader "Custom/ProgressBarShader"
                 if (isInProgress < 0.5)
                 {
                     // 未进度区域
-                    if (_ShowInactiveArea > 0.5)
+                    if (IN.texcoord.x <= _TrailProgress)
+                    {
+                        finalColor.rgb = _TrailColor.rgb * IN.color.rgb;
+                        finalColor.a = texColor.a * IN.color.a * _TrailColor.a;
+                    }
+                    else if (_ShowInactiveArea > 0.5)
                     {
                         // 显示半透明遮罩（保留纹理但变暗）
                         finalColor.rgb = texColor.rgb * IN.color.rgb * _InactiveColor.rgb;

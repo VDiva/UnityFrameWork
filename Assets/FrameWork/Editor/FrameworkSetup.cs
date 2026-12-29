@@ -26,7 +26,7 @@ namespace FrameWork.Editor
             YooResourceEditor.Configure();
             FrameworkIntegrationEditor.Configure();
             AssetDatabase.SaveAssets();
-            Debug.Log("框架初始化完成：YooAsset / UiRoot。Assets 下只需 FrameWork。");
+            Debug.Log("框架初始化完成，已配置 YooAsset 和启动场景。");
         }
 
         public static void ValidateCompilation()
@@ -39,9 +39,8 @@ namespace FrameWork.Editor
 
         internal static void AssertLayout()
         {
-            foreach (string directory in Directory.GetDirectories("Assets"))
-                if (Path.GetFileName(directory) != "FrameWork")
-                    throw new InvalidOperationException("发现 FrameWork 外的资产目录：" + directory);
+            foreach (string required in new[] { "Assets/FrameWork/Tool/Bootstrap/FrameWork.Bootstrap.asmdef", "Assets/FrameWork/HotUpdate.asmdef", FrameworkIntegrationEditor.BootScenePath })
+                if (!File.Exists(required)) throw new InvalidOperationException("框架文件缺失：" + required);
         }
     }
 }

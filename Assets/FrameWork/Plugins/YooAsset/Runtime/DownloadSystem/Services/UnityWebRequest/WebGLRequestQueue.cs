@@ -22,7 +22,9 @@ namespace YooAsset
             private LinkedListNode<Ticket> _node;
             private bool _activeSlot;
             private bool _disposed;
+            private Exception _startException;
             internal UnityEngine.Networking.UnityWebRequestAsyncOperation Operation { get; private set; }
+            internal double StartTime { get; private set; }
             internal Ticket(UnityWebRequest request)
             {
                 _request = request;
@@ -31,26 +33,66 @@ namespace YooAsset
             internal bool TryStart()
             {
                 if (_disposed) return false;
+                if (_startException != null)
+                {
+                    var ex = _startException;
+                    _startException = null;
+                    throw ex;
+                }
                 if (Operation != null) return true;
-                if (IsWeChat && (_active >= Math.Max(1, MaxConcurrency) || Pending.First != _node)) return false;
-                Pending.Remove(_node);
-                _node = null;
+                PumpPending();
+                if (_startException != null)
+                {
+                    var ex = _startException;
+                    _startException = null;
+                    throw ex;
+                }
+                return Operation != null;
+            }
+            private void StartImmediate()
+            {
+                if (_disposed || Operation != null) return;
+                if (_node != null)
+                {
+                    Pending.Remove(_node);
+                    _node = null;
+                }
                 _active++;
                 _activeSlot = true;
+                StartTime = TimeUtility.RealtimeSinceStartup;
                 try
                 {
                     Operation = _request.SendWebRequest();
                     Operation.completed += _ => ReleaseSlot();
                     if (Operation.isDone) ReleaseSlot();
-                    return true;
                 }
-                catch { ReleaseSlot(); throw; }
+                catch (Exception ex)
+                {
+                    _startException = ex;
+                    ReleaseSlot();
+                }
+            }
+            private static void PumpPending()
+            {
+                int limit = Math.Max(1, MaxConcurrency);
+                while (Pending.First != null)
+                {
+                    if (IsWeChat && _active >= limit)
+                        break;
+                    var next = Pending.First.Value;
+                    Pending.RemoveFirst();
+                    next._node = null;
+                    if (next._disposed)
+                        continue;
+                    next.StartImmediate();
+                }
             }
             private void ReleaseSlot()
             {
                 if (!_activeSlot) return;
                 _activeSlot = false;
-                _active--;
+                if (_active > 0) _active--;
+                PumpPending();
             }
             public void Dispose()
             {
@@ -59,6 +101,7 @@ namespace YooAsset
                 if (_node != null) { Pending.Remove(_node); _node = null; }
                 // The owner disposes the UnityWebRequest before releasing an active ticket.
                 ReleaseSlot();
+                PumpPending();
             }
         }
         internal static Ticket Enqueue(UnityWebRequest request) => new Ticket(request);

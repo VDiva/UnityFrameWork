@@ -1,0 +1,25 @@
+{
+  "name": "HotUpdate.DouYin",
+  "references": [
+    "HotUpdate",
+    "FrameWork.Bootstrap",
+    "UniTask",
+    "Unity.TextMeshPro",
+    "UnityEngine.UI",
+    "Obfuz.Runtime",
+    "TTLitJson",
+    "TTWebGL",
+    "com.bytedance.ttsdk.ref"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "Dy_MINIGAME_BUILD"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

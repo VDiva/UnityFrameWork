@@ -1,7 +1,7 @@
 #if UNITY_EDITOR || !UNITY_WEBGL
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using UnityEngine;
 using UnityWebSocket;
 
@@ -29,7 +29,7 @@ namespace FrameWork.Net.Transport
         public string Address => _tcp.Address;
         public string KcpAddress => _kcpAddress;
         public string TransportName => IsRealtimeChannelActive ? "TCP+KCP" : "TCP";
-        public bool IsRealtimeChannelActive => _kcp != null && _kcp.ReadyState == WebSocketState.Open;
+        public bool IsRealtimeChannelActive => _kcp?.ReadyState == WebSocketState.Open;
         public WebSocketState ReadyState => _tcp.ReadyState;
         public int PendingSendCount => _tcp.PendingSendCount + (_kcp?.PendingSendCount ?? 0);
         public int BufferedSendBytes => _tcp.BufferedSendBytes + (_kcp?.BufferedSendBytes ?? 0);
@@ -70,8 +70,9 @@ namespace FrameWork.Net.Transport
 
         public void SendRealtimeAsync(byte[] data)
         {
-            if (IsRealtimeChannelActive)
-                _kcp.SendRealtimeAsync(data);
+            var kcp = _kcp;
+            if (kcp != null && kcp.ReadyState == WebSocketState.Open)
+                kcp.SendRealtimeAsync(data);
             else
                 _tcp.SendAsync(data);
         }
@@ -79,16 +80,18 @@ namespace FrameWork.Net.Transport
         public void SendLatestAsync(byte[] data, ulong key,
             Func<byte[], byte[], byte[]> merge = null, int maxAgeMs = 0)
         {
-            if (IsRealtimeChannelActive)
-                _kcp.SendLatestAsync(data, key, merge, maxAgeMs);
+            var kcp = _kcp;
+            if (kcp != null && kcp.ReadyState == WebSocketState.Open)
+                kcp.SendLatestAsync(data, key, merge, maxAgeMs);
             else
                 _tcp.SendLatestAsync(data, key, merge, maxAgeMs);
         }
 
         public void SendLatestDeferredAsync(IDeferredNetPayload payload, ulong key, int maxAgeMs = 0)
         {
-            if (IsRealtimeChannelActive)
-                _kcp.SendLatestDeferredAsync(payload, key, maxAgeMs);
+            var kcp = _kcp;
+            if (kcp != null && kcp.ReadyState == WebSocketState.Open)
+                kcp.SendLatestDeferredAsync(payload, key, maxAgeMs);
             else
                 _tcp.SendLatestDeferredAsync(payload, key, maxAgeMs);
         }
@@ -196,15 +199,17 @@ namespace FrameWork.Net.Transport
             uint conv = _lastBindConv;
             byte[] token = _lastBindToken;
 
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(delayMs).ConfigureAwait(false);
-                if (_closing || generation != Volatile.Read(ref _kcpReattachGeneration) ||
-                    _tcp.ReadyState != WebSocketState.Open)
-                    return;
-                Debug.Log($"[HybridTransport] 尝试第 {attempt} 次重新附着 KCP 实时通道 (conv={conv})");
-                AttachKcp(conv, token);
-            });
+            ReattachKcpAsync(attempt, generation, delayMs, conv, token).Forget();
+        }
+
+        private async UniTaskVoid ReattachKcpAsync(int attempt, int generation, int delayMs, uint conv, byte[] token)
+        {
+            await UniTask.Delay(delayMs, ignoreTimeScale: true);
+            if (_closing || generation != Volatile.Read(ref _kcpReattachGeneration) ||
+                _tcp.ReadyState != WebSocketState.Open)
+                return;
+            Debug.Log($"[HybridTransport] 尝试第 {attempt} 次重新附着 KCP 实时通道 (conv={conv})");
+            AttachKcp(conv, token);
         }
 
         private void DetachAndCloseKcp()

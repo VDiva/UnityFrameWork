@@ -12,7 +12,9 @@ namespace HotUpdate
         [UnityEngine.Scripting.Preserve]
         public static async UniTask Start()
         {
+            FrameworkLauncher.ReportStartupProgress(0.36f, "加载配置表");
             await Config.InitializeAsync();
+            FrameworkLauncher.ReportStartupProgress(0.68f, "初始化界面");
             await UiManager.InitAsync(new UiRoot());
             if (UiManager.GetCamera() == null)
                 throw new System.InvalidOperationException("UI 根节点缺少 Camera。");

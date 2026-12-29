@@ -1595,37 +1595,40 @@ public static class MsgMrg
     {
         string id = request.Id ?? string.Empty;
         string? sessionToken = null;
-        if (request.DataDic.TryGetValue(LoginProviderKey, out string? provider) &&
-            string.Equals(provider, "wechat", StringComparison.Ordinal))
+        request.DataDic.TryGetValue(LoginProviderKey, out string? provider);
+        bool isDouYin = string.Equals(provider, "douyin", StringComparison.OrdinalIgnoreCase);
+        if (isDouYin || string.Equals(provider, "wechat", StringComparison.OrdinalIgnoreCase))
         {
             bool resuming = request.DataDic.TryGetValue(WeChatLoginService.SessionTokenKey, out sessionToken);
-            WeChatLoginResult weChatLogin = resuming
-                ? WeChatLoginService.ValidateSessionToken(sessionToken!, id)
-                : await WeChatLoginService.ExchangeCodeAsync(id);
-            if (!weChatLogin.Success)
+            WeChatLoginResult loginResult = resuming
+                ? WeChatLoginService.ValidateSessionToken(sessionToken!, id, isDouYin)
+                : isDouYin ? await DouYinLoginService.ExchangeCodeAsync(id)
+                           : await WeChatLoginService.ExchangeCodeAsync(id);
+            if (!loginResult.Success)
             {
                 if (request.IsRequest())
-                    await player.ReplyErrorAsync(request, weChatLogin.ErrorCode, weChatLogin.ErrorMessage);
+                    await player.ReplyErrorAsync(request, loginResult.ErrorCode, loginResult.ErrorMessage);
                 else
                 {
                     var failure = new Msg
                     {
                         MsgType = ProtobufMsgType.Server,
                         ServerMsgType = ServerMsgType.Tips,
-                        TipsSrt = weChatLogin.ErrorMessage
+                        TipsSrt = loginResult.ErrorMessage
                     };
+                    failure.DataDic["__web_response_error_code"] = loginResult.ErrorCode;
                     if (resuming) failure.DataDic[WeChatLoginService.SessionInvalidKey] = "1";
                     await player.SendBinaryAsync(failure.ToByteArray());
                 }
                 return;
             }
 
-            id = weChatLogin.OpenId;
-            if (!resuming) sessionToken = WeChatLoginService.CreateSessionToken(id);
+            id = loginResult.OpenId;
+            if (!resuming) sessionToken = WeChatLoginService.CreateSessionToken(id, isDouYin);
         }
         else if (!WeChatLoginService.AllowInsecureDevelopmentLogin)
         {
-            await player.ReplyErrorAsync(request, "AUTHENTICATION_REQUIRED", "此服务器要求微信登录，未启用测试账号入口。");
+            await player.ReplyErrorAsync(request, "AUTHENTICATION_REQUIRED", "此服务器要求小游戏平台登录，未启用测试账号入口。");
             return;
         }
         string serverId = request.ServerId;
@@ -1667,6 +1670,18 @@ public static class MsgMrg
 
         if (!MongoDBMrg.IsConnected)
         {
+            return;
+        }
+
+        var access = await PlayerAccess.FindAsync(id);
+        if (access is null)
+        {
+            await player.ReplyErrorAsync(request, "DATABASE_UNAVAILABLE", "玩家访问状态暂时不可用。");
+            return;
+        }
+        if (access.Value.IsBlacklisted)
+        {
+            await player.ReplyErrorAsync(request, "ACCOUNT_BANNED", "账号已封禁。");
             return;
         }
 

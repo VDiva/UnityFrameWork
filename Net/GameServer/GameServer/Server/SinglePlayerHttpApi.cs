@@ -5,6 +5,34 @@ using GameData;
 namespace WebSocketDemo;
 public static class SinglePlayerHttpApi
 {
+    public sealed record BootstrapAccessRequest(string Credential, bool Development, string? Provider = null);
+
+    internal static async Task<IResult> BootstrapAccessAsync(BootstrapAccessRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Credential) || request.Credential.Length > 256)
+            return Results.BadRequest();
+        string userId;
+        if (request.Development)
+        {
+            if (!WeChatLoginService.AllowInsecureDevelopmentLogin) return Results.Unauthorized();
+            userId = request.Credential;
+        }
+        else
+        {
+            bool isDouYin = string.Equals(request.Provider, "douyin", StringComparison.OrdinalIgnoreCase);
+            if (!isDouYin && !string.IsNullOrEmpty(request.Provider) &&
+                !string.Equals(request.Provider, "wechat", StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest();
+            var login = isDouYin ? await DouYinLoginService.ExchangeCodeAsync(request.Credential)
+                                 : await WeChatLoginService.ExchangeCodeAsync(request.Credential);
+            if (!login.Success) return Results.Unauthorized();
+            userId = login.OpenId;
+        }
+        if (string.IsNullOrWhiteSpace(userId) || userId.Length > 128) return Results.BadRequest();
+        var access = await PlayerAccess.FindAsync(userId);
+        return access.HasValue ? Results.Ok(access.Value) : Results.StatusCode(503);
+    }
+
     private const string RequestSequenceHeader = "X-Game-Request-Sequence";
     private sealed record Session(PlayerSession Player, HttpSessionSocket Socket)
     {
@@ -23,6 +51,7 @@ public static class SinglePlayerHttpApi
     };
     public static void Map(WebApplication app)
     {
+        app.MapPost("/api/bootstrap/access", BootstrapAccessAsync);
         app.Map("/api/push", async (HttpContext context) => {
             var token = context.Request.Query["token"].ToString();
             if (!context.WebSockets.IsWebSocketRequest || !Sessions.TryGetValue(token, out var session) || !session.Player.IsConnected) {
@@ -53,7 +82,7 @@ public static class SinglePlayerHttpApi
             var player = new PlayerSession(Guid.NewGuid().ToString("N"), socket);
             if (!PlayerSessionManager.Instance.TryAddSession(player.PlayerId, player)) { player.Dispose(); return Results.StatusCode(503); }
             Sessions[token] = new Session(player, socket);
-            return Results.Ok(new { token, postReplay = true });
+            return Results.Ok(new { token, postReplay = true, serverTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
         });
         app.MapPost("/api/messages", async (HttpContext context) => {
             var token = context.Request.Headers["X-Game-Session"].ToString();
@@ -123,7 +152,7 @@ public static class SinglePlayerHttpApi
             session.Player.MarkActive();
             foreach (var request in requests)
                 await MsgMrg.Received(request, session.Player);
-            var response = Results.Ok(new { packets = session.Socket.Drain() });
+            var response = Results.Ok(new { packets = session.Socket.Drain(), serverTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
             if (sequence > 0) session.LastResponse = response;
             return response;
         }

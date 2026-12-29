@@ -33,7 +33,7 @@ namespace FrameWork.Editor
             {
                 FrameworkSetup.Setup();
                 FrameworkSetup.AssertLayout();
-                var baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText("ProjectSettings/FrameWorkReleaseBaseline.json"));
+                var baseline = JsonUtility.FromJson<ClientBaseline>(File.ReadAllText(FrameworkReleaseEditor.ResolveExistingBaselinePath()));
                 if (baseline.aotFingerprint != FrameworkReleaseEditor.Fingerprint())
                     throw new InvalidOperationException("同步后客户端基线指纹不符。");
                 FrameworkIntegrationEditor.InstallNative();
@@ -80,6 +80,7 @@ namespace FrameWork.Editor
             var settings = AssetDatabase.LoadAssetAtPath<YooResourceSettings>(YooResourceEditor.SettingsPath);
             settings.editorSimulate = false;
             settings.playerMode = YooPlayerMode.Host;
+            settings.playerAccessServerUrl = "";
             settings.packageVersion = "";
             settings.remoteUrl = "http://127.0.0.1:18765/{platform}/{client}/{package}";
             settings.fallbackRemoteUrl = "";
@@ -121,7 +122,7 @@ namespace FrameWork.Editor
             FrameworkSetup.Setup();
             var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(FrameworkIntegrationEditor.BootSettingsPath);
             foreach (string dll in boot.hotUpdateDlls)
-                if (!File.Exists(Path.Combine(FrameworkIntegrationEditor.DllDirectory, dll + ".bytes")))
+                if (!File.Exists(Path.Combine(FrameworkIntegrationEditor.DllDirectory, FrameworkHotUpdateLayout.GetHotUpdateDllRelativePath(dll))))
                     throw new InvalidOperationException("请先编译热更新 DLL：" + dll);
             SessionState.SetString(Report, JsonUtility.ToJson(new IntegrationCheckResult()));
             SessionState.SetBool(Pending, true);
@@ -200,18 +201,23 @@ namespace FrameWork.Editor
                 if (SessionState.GetBool("FrameWork.Validation.ColdHost", false))
                     Check(_coldFactoryUsed, "空缓存测试确实禁用了内置资源并使用独立缓存", result);
                 await UniTask.WaitUntil(() => FrameworkLauncher.HotUpdateStarted).Timeout(TimeSpan.FromSeconds(60));
-                Check(true, "启动脚本经过 YooAsset 加载 DLL 并调用 HotUpdate.GameEntry", result);
+                Check(true, "启动脚本初始化 YooAsset 并调用 HotUpdate.GameEntry", result);
                 Check(UiManager.GetCamera() != null, "Scripts 热更新入口完成 UI 根节点注入", result);
-                Check(typeof(UiActor).Assembly.GetType("FrameWork.UiRoot") == null,
-                    "AOT 程序集不再包含生成的业务 UiRoot", result);
+                Check(typeof(FrameworkLauncher).Assembly.GetType("FrameWork.UiRoot") == null &&
+                    typeof(UiRoot).Assembly.GetName().Name == "HotUpdate",
+                    "UiRoot 位于 HotUpdate，启动壳无业务 UI 类型", result);
+                int initialRefs = ABMrg.GetRefCount<GameObject>("UiRoot");
+                Check(ABMrg.HasAsset<GameObject>("UiRoot"), "UiRoot 已收集", result);
                 var pair = await UniTask.WhenAll(ABMrg.LoadAsync<GameObject>("UiRoot"), ABMrg.LoadAsync<GameObject>("UiRoot"));
                 Check(pair.Item1 == pair.Item2, "相同资源并发加载共用缓存", result);
                 Check(ABMrg.Load<GameObject>("UiRoot") == pair.Item1, "同步读取已加载缓存", result);
                 var instance = await ABMrg.InstantiateAsync("UiRoot");
                 Check(instance != null && instance.GetComponent<YooInstanceLease>() != null, "实例持有独立资源句柄", result);
-                ABMrg.ReleaseAsset<GameObject>("UiRoot");
-                Check(!ABMrg.TryGetLoaded<GameObject>("UiRoot", out _) && instance != null,
-                    "释放预制体缓存不会销毁克隆", result);
+                Check(ABMrg.GetRefCount<GameObject>("UiRoot") == initialRefs + 3, "异步和同步缓存命中均增加引用", result);
+                for (int i = 0; i < 3; i++) ABMrg.ReleaseAsset<GameObject>("UiRoot");
+                Check(ABMrg.GetRefCount<GameObject>("UiRoot") == initialRefs && instance != null &&
+                    ABMrg.TryGetLoaded<GameObject>("UiRoot", out _) == (initialRefs > 0),
+                    "释放测试持有的预制体引用不影响克隆与既有引用", result);
                 ABMrg.ReleaseInstantiate(instance);
                 await UniTask.WaitUntil(() => instance == null).Timeout(TimeSpan.FromSeconds(10));
                 Check(true, "销毁克隆触发生命周期释放", result);
@@ -225,8 +231,8 @@ namespace FrameWork.Editor
                 pool.Enqueue(reused);
                 UnityEngine.Object.Destroy(pool.gameObject);
                 await UniTask.Yield();
-                Check(Directory.GetDirectories("Assets").All(p => Path.GetFileName(p) == "FrameWork"),
-                    "运行后 Assets 仍只有 FrameWork", result);
+                FrameworkSetup.AssertLayout();
+                Check(true, "启动后框架目录完整", result);
                 result.success = true;
             }
             catch (Exception error) { result.error = error.ToString(); Debug.LogException(error); }

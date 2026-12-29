@@ -178,8 +178,10 @@ namespace FrameWork.Editor
                     Component item = components[i];
                     if (item == null || item is AddScripts) continue;
 
-                    string typeName = item.GetType().Name;
-                    string baseFieldName = SanitizeIdentifier(typeName + trans.gameObject.name);
+                    // 允许 Spine 和项目自定义组件，不依赖游戏特有命名空间。
+                    var type = item.GetType();
+                    string typeName = string.IsNullOrEmpty(type.Namespace) ? type.Name : "global::" + type.FullName.Replace('+', '.');
+                    string baseFieldName = SanitizeIdentifier(type.Name + trans.gameObject.name);
                     string fieldName = MakeUnique(baseFieldName, usedFieldNames);
                     header.AppendLine($"\t\tpublic {typeName} {fieldName};");
 

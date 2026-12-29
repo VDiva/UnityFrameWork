@@ -10,7 +10,8 @@ namespace FrameWork.Script.Role
         PoHuaiWu,
         Fx,
         DiaoLuo,
-        Box
+        Box,
+        Pet
     }
     
     public class RoleId : NetworkBehaviour

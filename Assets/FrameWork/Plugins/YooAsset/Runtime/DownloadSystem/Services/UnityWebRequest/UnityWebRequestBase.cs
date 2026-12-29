@@ -49,6 +49,21 @@ namespace YooAsset
         /// </summary>
         private double _lastDataReceivedTime;
 
+        /// <summary>
+        /// 实际发起网络请求的时间（用于 WebGL/小游戏请求超时兜底）
+        /// </summary>
+        private double _requestSentTime;
+
+        /// <summary>
+        /// 触发 Abort 的时间（防止小游戏底层 Abort 后 isDone 永不为 true 导致卡死）
+        /// </summary>
+        private double _abortStartTime;
+
+        /// <summary>
+        /// 是否因手动超时判定中止
+        /// </summary>
+        private bool _timedOut;
+
         #region 接口实现
         /// <summary>
         /// 请求地址
@@ -130,6 +145,9 @@ namespace YooAsset
                 Status = EDownloadRequestStatus.Running;
 
                 _lastDataReceivedTime = TimeUtility.RealtimeSinceStartup;
+                _requestSentTime = _lastDataReceivedTime;
+                _abortStartTime = 0;
+                _timedOut = false;
                 _lastDownloadBytes = 0;
 
                 try
@@ -176,6 +194,7 @@ namespace YooAsset
                 // 注意：Abort并不会立即终止网络请求
                 // If the UnityWebRequest has not already completed, the UnityWebRequest will halt uploading or downloading data as soon as possible.
                 Status = EDownloadRequestStatus.Aborting;
+                _abortStartTime = TimeUtility.RealtimeSinceStartup;
                 if (_webRequest != null)
                     _webRequest.Abort();
             }
@@ -266,15 +285,34 @@ namespace YooAsset
                     CleanupWebRequest();
                     return;
                 }
-                _lastDataReceivedTime = TimeUtility.RealtimeSinceStartup;
+                _requestSentTime = _queueTicket.StartTime > 0 ? _queueTicket.StartTime : TimeUtility.RealtimeSinceStartup;
+                _lastDataReceivedTime = _requestSentTime;
+            }
+            else if (_queueTicket != null && _queueTicket.StartTime > 0 && _requestSentTime < _queueTicket.StartTime)
+            {
+                _requestSentTime = _queueTicket.StartTime;
+                _lastDataReceivedTime = _requestSentTime;
             }
 #endif
             DownloadProgress = _webRequest.downloadProgress;
             DownloadedBytes = (long)_webRequest.downloadedBytes;
 
+            UpdateTimeout();
             UpdateWatchdog();
             if (_webRequest.isDone == false)
+            {
+                if (Status == EDownloadRequestStatus.Aborting && _abortStartTime > 0 &&
+                    TimeUtility.RealtimeSinceStartup - _abortStartTime >= 2.0)
+                {
+                    HttpCode = _webRequest.responseCode;
+                    HttpError = _timedOut ? "Request timeout" : "Request aborted";
+                    Status = EDownloadRequestStatus.Failed;
+                    Error = $"[{GetType().Name}] Request stalled after abort. URL: '{Url}', HttpCode={HttpCode}, HttpError={HttpError}.";
+                    OnRequestFailed(_webRequest);
+                    CleanupWebRequest();
+                }
                 return;
+            }
 
             HttpCode = _webRequest.responseCode;
             HttpError = _webRequest.error;
@@ -302,6 +340,23 @@ namespace YooAsset
 
             // 完成后释放
             CleanupWebRequest();
+        }
+
+        /// <summary>
+        /// 更新总时长超时兜底（防止微信小游戏等环境下 UnityWebRequest.timeout 失效导致请求永久挂起）
+        /// </summary>
+        private void UpdateTimeout()
+        {
+            if (_requestArgs.Timeout <= 0 || Status != EDownloadRequestStatus.Running)
+                return;
+
+            double elapsed = TimeUtility.RealtimeSinceStartup - _requestSentTime;
+            if (elapsed > _requestArgs.Timeout)
+            {
+                _timedOut = true;
+                AbortRequest();
+                YooLogger.LogWarning($"Request timeout after {elapsed:F1}s for '{Url}'.");
+            }
         }
 
         /// <summary>

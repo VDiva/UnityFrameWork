@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using UnityEngine;
+using FrameWork.Sdk;
 
 namespace FrameWork.Data
 {
@@ -15,12 +16,12 @@ namespace FrameWork.Data
             _dirty = false;
         }
 
-        public static bool HasKey(string key) => _dataDic.ContainsKey(key) || PlayerPrefs.HasKey(key);
+        public static bool HasKey(string key) => _dataDic.ContainsKey(key) || MiniGamePlatformBridge.HasStorageKey(key);
 
         public static void SetString(string key, string value)
         {
             _dataDic[key] = value;
-            PlayerPrefs.SetString(key, value);
+            MiniGamePlatformBridge.SetStorageString(key, value);
             _dirty = true;
         }
 
@@ -33,7 +34,8 @@ namespace FrameWork.Data
         {
             if (!_dataDic.TryGetValue(key, out var cached))
             {
-                cached = PlayerPrefs.GetString(key, defaultValue);
+                if (!MiniGamePlatformBridge.HasStorageKey(key)) return defaultValue;
+                cached = MiniGamePlatformBridge.GetStorageString(key, defaultValue);
                 _dataDic[key] = cached;
             }
             return cached;
@@ -42,9 +44,9 @@ namespace FrameWork.Data
         public static void DeleteKey(string key)
         {
             _dataDic.Remove(key);
-            if (PlayerPrefs.HasKey(key))
+            if (MiniGamePlatformBridge.HasStorageKey(key))
             {
-                PlayerPrefs.DeleteKey(key);
+                MiniGamePlatformBridge.DeleteStorageKey(key);
                 _dirty = true;
             }
         }
@@ -53,7 +55,7 @@ namespace FrameWork.Data
         public static void Flush()
         {
             if (!_dirty) return;
-            PlayerPrefs.Save();
+            MiniGamePlatformBridge.SaveStorage();
             _dirty = false;
         }
 

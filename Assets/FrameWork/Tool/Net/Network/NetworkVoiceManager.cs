@@ -8,9 +8,6 @@ using GameData;
 using Google.Protobuf;
 using UnityEngine;
 using UnityWebSocket;
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-using WeChatWASM;
-#endif
 using FrameWork.Net;
 
 namespace FrameWork.Net.Network
@@ -74,20 +71,20 @@ namespace FrameWork.Net.Network
         readonly float[] fullSilenceRing = new float[RingClipSamples];
 
         OpusEncoder encoder;
+#if UNITY_EDITOR || !UNITY_WEBGL
         AudioClip microphoneClip;
         string microphoneDevice;
         int microphoneReadPosition = -1;
+#endif
         int hangoverFrames;
         uint outgoingVoiceSeq;
         bool permissionRequested;
         float nextPermissionRetryTime;
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-        WXRecorderManager wxRecorder;
-        bool wxRecorderStarted;
-        readonly byte[] wxPcmRing = new byte[SamplesPerFrame * 16];
-        int wxPcmHead;
-        int wxPcmCount;
-#endif
+        FrameWork.Sdk.IPlatformVoiceRecorder platformRecorder;
+        bool platformRecorderStarted;
+        byte[] platformPcmRing;
+        int platformPcmHead;
+        int platformPcmCount;
 
         public static NetworkVoiceManager Instance { get; private set; }
         /// <summary>是否采集并发送自己的麦克风。</summary>
@@ -132,25 +129,32 @@ namespace FrameWork.Net.Network
 
             Instance = this;
             DontDestroyOnLoad(gameObject);
+        }
 
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            wxRecorder = WX.GetRecorderManager();
-            wxRecorder.OnStart(() => wxRecorderStarted = true);
-            wxRecorder.OnFrameRecorded(OnWxPcmFrameRecorded);
-            wxRecorder.OnStop(_ =>
+        // 平台插件可能在语音管理器 Awake 之后注册，首次实际录音时再取适配器。
+        void InitializePlatformRecorder()
+        {
+            platformRecorder = FrameWork.Sdk.MiniGamePlatformBridge.CreateVoiceRecorder();
+            if (platformRecorder != null)
             {
-                wxRecorderStarted = false;
-                // 微信单次录音最长 10 分钟；仍处于语音房间时允许 Update 自动续录。
-                permissionRequested = false;
-            });
-            wxRecorder.OnError(() =>
-            {
-                wxRecorderStarted = false;
-                permissionRequested = false;
-                nextPermissionRetryTime = Time.unscaledTime + PermissionRetryDelaySeconds;
-                Debug.LogError("微信小游戏麦克风录音启动失败，请检查用户授权和设备麦克风权限。");
-            });
-#endif
+                platformPcmRing = new byte[SamplesPerFrame * 16];
+                platformRecorder.Initialize(
+                    onStart: () => platformRecorderStarted = true,
+                    onFrameRecorded: OnPlatformPcmFrameRecorded,
+                    onStop: () =>
+                    {
+                        platformRecorderStarted = false;
+                        // 平台单次录音最长 10 分钟；仍处于语音房间时允许 Update 自动续录。
+                        permissionRequested = false;
+                    },
+                    onError: () =>
+                    {
+                        platformRecorderStarted = false;
+                        permissionRequested = false;
+                        nextPermissionRetryTime = Time.unscaledTime + PermissionRetryDelaySeconds;
+                        Debug.LogError("小游戏麦克风录音启动失败，请检查用户授权和设备麦克风权限。");
+                    });
+            }
         }
 
         OpusEncoder GetOrCreateEncoder()
@@ -188,6 +192,8 @@ namespace FrameWork.Net.Network
 
         void OnDestroy()
         {
+            platformRecorder?.Dispose();
+            platformRecorder = null;
             ClearRemoteVoiceState();
             if (Instance == this)
                 Instance = null;
@@ -229,15 +235,19 @@ namespace FrameWork.Net.Network
             if (Time.unscaledTime < nextPermissionRetryTime)
                 return;
 
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            if (!wxRecorderStarted)
+            if (platformRecorder == null && FrameWork.Sdk.MiniGamePlatformBridge.VoiceRecorderFactory != null)
+                InitializePlatformRecorder();
+            if (platformRecorder != null)
             {
-                if (!permissionRequested)
-                    StartWxMicrophone();
+                if (!platformRecorderStarted)
+                {
+                    if (!permissionRequested)
+                        StartPlatformMicrophone();
+                }
                 return;
             }
-#elif UNITY_WEBGL && !UNITY_EDITOR
-            // 普通 WebGL 没有 UnityEngine.Microphone；微信小游戏使用上面的 WX SDK 分支。
+#if UNITY_WEBGL && !UNITY_EDITOR
+            // 普通 WebGL 没有 UnityEngine.Microphone；小游戏平台走上面的 platformRecorder 分支。
             return;
 #else
             if (microphoneClip == null)
@@ -296,58 +306,49 @@ namespace FrameWork.Net.Network
         }
 #endif
 
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-        void StartWxMicrophone()
+        void StartPlatformMicrophone()
         {
+            if (platformRecorder == null) return;
             permissionRequested = true;
-            wxPcmHead = 0;
-            wxPcmCount = 0;
-            wxRecorder.Start(new RecorderManagerStartOption
-            {
-                duration = 600000,
-                sampleRate = SampleRate,
-                numberOfChannels = 1,
-                format = "PCM",
-                frameSize = 1,
-                audioSource = "auto"
-            });
+            platformPcmHead = 0;
+            platformPcmCount = 0;
+            platformRecorder.Start(600000, SampleRate, 1, 0, "PCM", 1);
         }
 
-        void OnWxPcmFrameRecorded(OnFrameRecordedCallbackResult result)
+        void OnPlatformPcmFrameRecorded(byte[] src, int length, bool isLastFrame)
         {
-            if (result?.frameBuffer == null || result.frameBuffer.Length == 0)
+            if (!MicrophoneEnabled || !permissionRequested || !isActiveAndEnabled || src == null || length <= 0)
                 return;
 
-            byte[] src = result.frameBuffer;
-            int ringCap = wxPcmRing.Length;
-            for (int i = 0; i < src.Length; i++)
+            int count = Math.Min(length, src.Length);
+            int ringCap = platformPcmRing.Length;
+            for (int i = 0; i < count; i++)
             {
-                if (wxPcmCount == ringCap)
+                if (platformPcmCount == ringCap)
                 {
-                    wxPcmHead = (wxPcmHead + 1) % ringCap;
-                    wxPcmCount--;
+                    platformPcmHead = (platformPcmHead + 1) % ringCap;
+                    platformPcmCount--;
                 }
-                wxPcmRing[(wxPcmHead + wxPcmCount) % ringCap] = src[i];
-                wxPcmCount++;
+                platformPcmRing[(platformPcmHead + platformPcmCount) % ringCap] = src[i];
+                platformPcmCount++;
             }
 
             const int bytesPerSample = 2;
             int bytesPerOpusFrame = SamplesPerFrame * bytesPerSample;
-            while (wxPcmCount >= bytesPerOpusFrame)
+            while (platformPcmCount >= bytesPerOpusFrame)
             {
                 for (int i = 0; i < SamplesPerFrame; i++)
                 {
-                    int b0 = wxPcmRing[(wxPcmHead + i * 2) % ringCap];
-                    int b1 = wxPcmRing[(wxPcmHead + i * 2 + 1) % ringCap];
+                    int b0 = platformPcmRing[(platformPcmHead + i * 2) % ringCap];
+                    int b1 = platformPcmRing[(platformPcmHead + i * 2 + 1) % ringCap];
                     short pcm = (short)(b0 | (b1 << 8));
                     captureBuffer[i] = pcm * (1f / 32768f);
                 }
-                wxPcmHead = (wxPcmHead + bytesPerOpusFrame) % ringCap;
-                wxPcmCount -= bytesPerOpusFrame;
+                platformPcmHead = (platformPcmHead + bytesPerOpusFrame) % ringCap;
+                platformPcmCount -= bytesPerOpusFrame;
                 ProcessCapturedFrame(captureBuffer);
             }
         }
-#endif
 
         void ProcessCapturedFrame(float[] samples)
         {
@@ -602,19 +603,20 @@ namespace FrameWork.Net.Network
 
         void StopMicrophone()
         {
-#if WX_MINIGAME_BUILD && !UNITY_EDITOR
-            if (wxRecorderStarted || permissionRequested)
-                wxRecorder.Stop();
-            wxRecorderStarted = false;
-            wxPcmHead = 0;
-            wxPcmCount = 0;
-#elif UNITY_EDITOR || !UNITY_WEBGL
-            if (microphoneClip != null && !string.IsNullOrEmpty(microphoneDevice))
+            if (platformRecorder != null)
+            {
+                if (platformRecorderStarted || permissionRequested)
+                    platformRecorder.Stop();
+                platformRecorderStarted = false;
+                platformPcmHead = 0;
+                platformPcmCount = 0;
+            }
+#if UNITY_EDITOR || !UNITY_WEBGL
+            else if (microphoneClip != null && !string.IsNullOrEmpty(microphoneDevice))
                 Microphone.End(microphoneDevice);
-#endif
-
             microphoneClip = null;
             microphoneReadPosition = -1;
+#endif
             hangoverFrames = 0;
             IsSpeaking = false;
             permissionRequested = false;

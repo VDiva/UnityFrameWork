@@ -16,12 +16,21 @@ namespace FrameWork
             public ResourceOperationException(string message) : base(message) { }
         }
         /// <summary>WebGL 资源加载与下载的并发上限，在初始化资源系统时生效。</summary>
-        public static int WebGLMaxConcurrentRequests = 4;
+        public static int WebGLMaxConcurrentRequests = 6;
+        private const int DefaultLoadRetryCount = 2;
 
         public static Func<string, UniTask> SceneLoading;
         public static Action BeforeSceneLoading;
         public static Action<string> SceneLoaded;
         public static Action<string> SceneLoadingFinished;
+        private static readonly List<Func<UniTask>> sceneInitializers = new();
+
+        public static void RegisterSceneInitialization(Func<UniTask> initialize)
+        {
+            if (initialize == null) throw new ArgumentNullException(nameof(initialize));
+            sceneInitializers.Add(initialize);
+        }
+
         /// <summary>可接入微信等定制文件系统；必须在 Init 前设置。</summary>
         public static Func<YooResourceSettings, InitializePackageOptions> InitializeOptionsFactory;
 
@@ -62,6 +71,7 @@ namespace FrameWork
             BeforeSceneLoading = null;
             SceneLoaded = null;
             SceneLoadingFinished = null;
+            sceneInitializers.Clear();
         }
 
         private static YooResourceSettings GetResourceSettings()
@@ -108,6 +118,8 @@ namespace FrameWork
                 var settings = GetResourceSettings();
                 if (settings == null || string.IsNullOrWhiteSpace(settings.packageName))
                     throw new InvalidOperationException("缺少 YooResourceSettings，请执行 FrameWork/初始化抽离框架。");
+                // 直接调用 Init 和通过启动场景初始化共用一次渠道查询。
+                await PlayerAccessBootstrap.InitializeAsync();
                 if (!YooAssets.IsInitialized) YooAssets.Initialize();
                 if (!YooAssets.TryGetPackage(settings.packageName, out _package))
                     _package = YooAssets.CreatePackage(settings.packageName);
@@ -115,17 +127,14 @@ namespace FrameWork
                     ? InitializeOptionsFactory(settings) : CreateOptions(settings);
                 var initialize = _package.InitializePackageAsync(options);
                 await Wait(initialize);
+                int metadataTimeout = Mathf.Clamp(settings.timeoutSeconds, 10, 30);
                 string version = settings.packageVersion;
                 if (string.IsNullOrWhiteSpace(version))
                 {
-                    var request = _package.RequestPackageVersionAsync(
-                        new RequestPackageVersionOptions(true, settings.timeoutSeconds));
-                    await Wait(request);
-                    version = request.PackageVersion;
+                    version = await RequestPackageVersionWithRetryAsync(_package, metadataTimeout);
                 }
-                var manifest = _package.LoadPackageManifestAsync(
-                    new LoadPackageManifestOptions(version, settings.timeoutSeconds));
-                await Wait(manifest);
+                await LoadPackageManifestWithRetryAsync(_package, version, metadataTimeout);
+                await LoadResourceAliases(_package);
                 IsInitialized = true;
                 completion.TrySetResult();
                 Debug.Log($"YooAsset 初始化完成：{settings.packageName} / {version}");
@@ -149,6 +158,71 @@ namespace FrameWork
             }
         }
 
+        private static async UniTask<string> RequestPackageVersionWithRetryAsync(ResourcePackage package, int timeoutSeconds)
+        {
+            const int maxAttempts = 3;
+            Exception lastError = null;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    var request = package.RequestPackageVersionAsync(
+                        new RequestPackageVersionOptions(true, timeoutSeconds));
+                    await Wait(request);
+                    return request.PackageVersion;
+                }
+                catch (Exception ex) when (attempt < maxAttempts)
+                {
+                    lastError = ex;
+                    Debug.LogWarning($"[ABMrg] 请求资源版本失败，准备第 {attempt}/{maxAttempts - 1} 次重试：{ex.Message}");
+                    await UniTask.Delay(TimeSpan.FromSeconds(0.6 * attempt), ignoreTimeScale: true);
+                }
+            }
+            throw lastError ?? new ResourceOperationException("请求资源版本失败");
+        }
+
+        private static async UniTask LoadPackageManifestWithRetryAsync(ResourcePackage package, string version, int timeoutSeconds)
+        {
+            const int maxAttempts = 3;
+            Exception lastError = null;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    var manifest = package.LoadPackageManifestAsync(
+                        new LoadPackageManifestOptions(version, timeoutSeconds));
+                    await Wait(manifest);
+                    return;
+                }
+                catch (Exception ex) when (attempt < maxAttempts)
+                {
+                    lastError = ex;
+                    Debug.LogWarning($"[ABMrg] 加载资源清单失败，准备第 {attempt}/{maxAttempts - 1} 次重试：{ex.Message}");
+                    await UniTask.Delay(TimeSpan.FromSeconds(0.6 * attempt), ignoreTimeScale: true);
+                }
+            }
+            throw lastError ?? new ResourceOperationException("加载资源清单失败");
+        }
+
+        private static async UniTask LoadResourceAliases(ResourcePackage package)
+        {
+            const string path = GameResourceAliases.AssetPath;
+            if (!package.IsLocationValid(path)) return;
+
+            var handle = package.LoadAssetAsync<TextAsset>(path);
+            try
+            {
+                await WaitAssetHandle(handle);
+                if (handle.Status != EOperationStatus.Succeeded || !(handle.AssetObject is TextAsset asset))
+                    throw new ResourceOperationException($"加载资源别名表失败：{path}\n{handle.Error}");
+                GameResourceAliases.LoadFromJson(asset.text);
+            }
+            finally
+            {
+                if (handle.IsValid) handle.Release();
+            }
+        }
+
         private static InitializePackageOptions CreateOptions(YooResourceSettings settings)
         {
 #if UNITY_EDITOR
@@ -163,7 +237,8 @@ namespace FrameWork
             bool host = settings.playerMode == YooPlayerMode.Host;
 #if UNITY_WEBGL && !UNITY_EDITOR
             // Only the shared queue limits WeChat; other WebGL runtimes keep their defaults.
-            WebGLRequestQueue.MaxConcurrency = Mathf.Clamp(WebGLMaxConcurrentRequests, 1, 4);
+            // 微信小游戏支持最多 10 个并发 HTTP 请求，预留 4 个槽位给业务通信与日志，资源下载并发上限设为 6。
+            WebGLRequestQueue.MaxConcurrency = Mathf.Clamp(WebGLMaxConcurrentRequests, 1, 6);
             var web = new WebPlayModeOptions();
             if (host) web.WebNetworkFileSystemParameters =
                 FileSystemParameters.CreateDefaultWebNetworkFileSystemParameters(CreateRemote(settings));
@@ -302,8 +377,10 @@ namespace FrameWork
         private static bool TryGetCachedHandle((string, Type) key, out AssetHandle handle)
         {
             if (!Assets.TryGetValue(key, out handle)) return false;
-            if (handle.IsValid) return true;
+            if (handle.IsValid && (!handle.IsDone || handle.Status == EOperationStatus.Succeeded)) return true;
             UnregisterHandle(key, handle);
+            if (handle != null && handle.IsValid && handle.IsDone && handle.Status != EOperationStatus.Succeeded)
+                handle.Release();
             handle = null;
             return false;
         }
@@ -324,6 +401,13 @@ namespace FrameWork
             return false;
         }
 
+        public static bool HasAsset<T>(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || !IsInitialized || _package == null)
+                return false;
+            return _package.IsLocationValid(GameResourceAliases.Resolve(name, typeof(T)));
+        }
+
         public static UniTask<T> LoadAsync<T>(string name, bool isRelease = true) =>
             LoadAsync<T>(name, isRelease, default);
 
@@ -334,10 +418,36 @@ namespace FrameWork
                 await Init();
             cancellationToken.ThrowIfCancellationRequested();
 
+            string location = GameResourceAliases.Resolve(name, typeof(T));
+            int maxAttempts = Package.IsLocationValid(location) ? DefaultLoadRetryCount + 1 : 1;
+            Exception lastError = null;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    return await LoadAsyncOnce<T>(name, location, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (attempt < maxAttempts)
+                {
+                    lastError = ex;
+                    Debug.LogWarning($"[ABMrg] 资源加载失败，准备第 {attempt}/{DefaultLoadRetryCount} 次重试：{name}，{ex.Message}");
+                    await UniTask.Delay(TimeSpan.FromSeconds(0.5 * attempt), ignoreTimeScale: true, cancellationToken: cancellationToken);
+                }
+            }
+            throw lastError ?? new InvalidOperationException("资源加载失败：" + name);
+        }
+
+        private static async UniTask<T> LoadAsyncOnce<T>(string name, string location, CancellationToken cancellationToken)
+        {
             var key = (name, typeof(T));
             if (!TryGetCachedHandle(key, out var handle))
             {
-                handle = Package.LoadAssetAsync(name, typeof(T));
+                handle = Package.LoadAssetAsync(location, typeof(T));
                 RegisterHandle(key, handle);
             }
 
@@ -382,6 +492,7 @@ namespace FrameWork
 
         private static void DecrementRefOnAbort((string, Type) key, AssetHandle handle)
         {
+            if (!Assets.TryGetValue(key, out var registered) || !ReferenceEquals(registered, handle)) return;
             if (RefCounts.TryGetValue(key, out int count))
             {
                 count--;
@@ -392,22 +503,20 @@ namespace FrameWork
                 }
                 RefCounts.Remove(key);
             }
-            if (handle != null && handle.IsValid && handle.IsDone)
-            {
-                if (Assets.TryGetValue(key, out var current) && ReferenceEquals(current, handle))
-                    UnregisterHandle(key, handle);
-                handle.Release();
-            }
-            else if (Assets.TryGetValue(key, out var current) && ReferenceEquals(current, handle))
-            {
-                PendingReleases.Add(key);
-            }
+            // 最后一个等待者取消时，完成回调已解绑，不能依赖它再来释放句柄。
+            UnregisterHandle(key, handle);
+            if (handle != null && handle.IsValid) handle.Release();
         }
 
         /// <summary>isRelease 保留旧签名；缓存由 ReleaseAsset 显式释放。</summary>
         public static T Load<T>(string name, bool isRelease = true, float timeoutSeconds = 5f)
         {
-            if (TryGetLoaded<T>(name, out var asset)) return asset;
+            if (TryGetLoaded<T>(name, out var asset))
+            {
+                var cachedKey = (name, typeof(T));
+                RefCounts[cachedKey] = RefCounts.GetValueOrDefault(cachedKey) + 1;
+                return asset;
+            }
             if (timeoutSeconds <= 0 || float.IsNaN(timeoutSeconds) || float.IsInfinity(timeoutSeconds))
                 throw new ArgumentOutOfRangeException(nameof(timeoutSeconds));
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -416,7 +525,7 @@ namespace FrameWork
             var key = (name, typeof(T));
             if (Assets.ContainsKey(key))
                 throw new InvalidOperationException("该资源正在异步加载，请等待 LoadAsync 完成：" + name);
-            var handle = Package.LoadAssetSync(name, typeof(T));
+            var handle = Package.LoadAssetSync(GameResourceAliases.Resolve(name, typeof(T)), typeof(T));
             if (handle.Status != EOperationStatus.Succeeded)
             {
                 string error = handle.Error;
@@ -438,28 +547,53 @@ namespace FrameWork
             cancellationToken.ThrowIfCancellationRequested();
             await Init();
             cancellationToken.ThrowIfCancellationRequested();
+
+            var queue = new Queue<string>();
+            foreach (string name in names)
+            {
+                if (!string.IsNullOrEmpty(name))
+                    queue.Enqueue(name);
+            }
+            if (queue.Count == 0) return;
+
             int maxConcurrency = Math.Max(1,
 #if UNITY_WEBGL && !UNITY_EDITOR
-                Mathf.Clamp(WebGLMaxConcurrentRequests, 1, 4)
+                Mathf.Clamp(WebGLMaxConcurrentRequests, 1, 6)
 #else
                 8
 #endif
             );
+            int workerCount = Math.Min(maxConcurrency, queue.Count);
+            var workers = new UniTask[workerCount];
+            Exception firstError = null;
+            for (int i = 0; i < workerCount; i++)
+                workers[i] = RunPreloadWorkerAsync<T>(queue, cancellationToken, ex => firstError ??= ex);
+            await UniTask.WhenAll(workers);
+            if (firstError != null)
+                throw firstError;
+        }
 
-            var batch = new List<UniTask>(maxConcurrency);
-            foreach (string name in names)
+        private static async UniTask RunPreloadWorkerAsync<T>(Queue<string> queue, CancellationToken cancellationToken,
+            Action<Exception> onError)
+        {
+            while (queue.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (string.IsNullOrEmpty(name)) continue;
-                batch.Add(LoadAsync<T>(name, true, cancellationToken));
-                if (batch.Count >= maxConcurrency)
+                string name = queue.Dequeue();
+                try
                 {
-                    await UniTask.WhenAll(batch);
-                    batch.Clear();
+                    await LoadAsync<T>(name, true, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ABMrg] 预加载资源失败（将继续预加载其余资源）：{name}，{ex.Message}");
+                    onError?.Invoke(ex);
                 }
             }
-            if (batch.Count > 0)
-                await UniTask.WhenAll(batch);
         }
 
         /// <summary>递减资源引用计数，归零时释放底层句柄；若资源仍在加载中则标记为加载完成后自动释放。</summary>
@@ -524,20 +658,48 @@ namespace FrameWork
             if (!IsInitialized)
                 await Init();
             cancellationToken.ThrowIfCancellationRequested();
-            var handle = Package.LoadAssetAsync<GameObject>(name);
-            try
+
+            string location = GameResourceAliases.Resolve(name, typeof(GameObject));
+            int maxAttempts = Package.IsLocationValid(location) ? DefaultLoadRetryCount + 1 : 1;
+            Exception lastError = null;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                if (handle.IsValid && !handle.IsDone)
-                    await WaitAssetHandle(handle, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!handle.IsValid) throw new InvalidOperationException("预制体句柄已失效：" + name);
-                if (handle.Status != EOperationStatus.Succeeded)
-                    throw new InvalidOperationException($"预制体加载失败：{name}，{handle.Error}");
-                var instance = Object.Instantiate(handle.GetAssetObject<GameObject>(), parent);
-                instance.AddComponent<YooInstanceLease>().Bind(handle);
-                return instance;
+                var handle = Package.LoadAssetAsync<GameObject>(location);
+                try
+                {
+                    if (handle.IsValid && !handle.IsDone)
+                        await WaitAssetHandle(handle, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!handle.IsValid) throw new InvalidOperationException("预制体句柄已失效：" + name);
+                    if (handle.Status != EOperationStatus.Succeeded)
+                        throw new InvalidOperationException($"预制体加载失败：{name}，{handle.Error}");
+                    var prefab = handle.GetAssetObject<GameObject>();
+                    if (prefab == null)
+                        throw new InvalidOperationException("预制体资源对象为空：" + name);
+                    var instance = Object.Instantiate(prefab, parent);
+                    instance.AddComponent<YooInstanceLease>().Bind(handle);
+                    return instance;
+                }
+                catch (OperationCanceledException)
+                {
+                    if (handle.IsValid) handle.Release();
+                    throw;
+                }
+                catch (Exception ex) when (attempt < maxAttempts)
+                {
+                    if (handle.IsValid) handle.Release();
+                    lastError = ex;
+                    Debug.LogWarning($"[ABMrg] 预制体加载失败，准备第 {attempt}/{DefaultLoadRetryCount} 次重试：{name}，{ex.Message}");
+                    await UniTask.Delay(TimeSpan.FromSeconds(0.5 * attempt), ignoreTimeScale: true, cancellationToken: cancellationToken);
+                }
+                catch
+                {
+                    if (handle.IsValid) handle.Release();
+                    throw;
+                }
             }
-            catch { if (handle.IsValid) handle.Release(); throw; }
+            throw lastError ?? new InvalidOperationException("预制体加载失败：" + name);
         }
 
         public static void ReleaseInstantiate(GameObject instance)
@@ -569,17 +731,26 @@ namespace FrameWork
             var settings = GetResourceSettings();
             var download = Package.CreateResourceDownloader(new ResourceDownloaderOptions(
                 tags, settings.downloadConcurrency, settings.downloadRetryCount));
-            download.StartDownload();
-            while (!download.IsDone)
+            if (download.TotalDownloadCount == 0)
             {
-                if (cancellationToken.IsCancellationRequested)
+                progress?.Invoke(1f);
+                return;
+            }
+            download.StartDownload();
+            try
+            {
+                while (!download.IsDone)
                 {
-                    download.CancelDownload();
                     cancellationToken.ThrowIfCancellationRequested();
+                    progress?.Invoke(download.TotalDownloadBytes == 0 ? 1f :
+                        (float)download.CurrentDownloadBytes / download.TotalDownloadBytes);
+                    await UniTask.Yield(PlayerLoopTiming.Update, cancellationToken);
                 }
-                progress?.Invoke(download.TotalDownloadBytes == 0 ? 1f :
-                    (float)download.CurrentDownloadBytes / download.TotalDownloadBytes);
-                await UniTask.Yield(PlayerLoopTiming.Update, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                download.CancelDownload();
+                throw;
             }
             if (download.Status != EOperationStatus.Succeeded) throw new ResourceOperationException(download.Error);
             progress?.Invoke(1f);
@@ -605,23 +776,49 @@ namespace FrameWork
                 BeforeSceneLoading?.Invoke();
                 if (SceneLoading != null) await SceneLoading(name);
                 if (version != _sceneLoadVersion) return;
-                loading = Package.LoadSceneAsync(name);
-                while (!loading.IsDone)
+                int maxSceneAttempts = Package.IsLocationValid(name) ? DefaultLoadRetryCount + 1 : 1;
+                for (int attempt = 1; attempt <= maxSceneAttempts; attempt++)
                 {
-                    if (version == _sceneLoadVersion)
-                        ReportProgress(progress, loading.Progress);
-                    await UniTask.Yield();
-                }
-                if (version != _sceneLoadVersion)
-                {
+                    sceneInitializers.Clear();
+                    loading = Package.LoadSceneAsync(name);
+                    while (!loading.IsDone)
+                    {
+                        if (version == _sceneLoadVersion)
+                            ReportProgress(progress, loading.Progress * 0.9f);
+                        await UniTask.Yield();
+                    }
+                    if (version != _sceneLoadVersion)
+                    {
+                        if (loading.IsValid) loading.Release();
+                        return;
+                    }
+                    if (loading.Status == EOperationStatus.Succeeded)
+                        break;
+
+                    string sceneError = loading.Error;
                     if (loading.IsValid) loading.Release();
-                    return;
+                    loading = null;
+                    if (attempt >= maxSceneAttempts)
+                        throw new InvalidOperationException($"场景加载失败：{name}，{sceneError}");
+
+                    Debug.LogWarning($"[ABMrg] 场景加载失败，准备第 {attempt}/{DefaultLoadRetryCount} 次重试：{name}，{sceneError}");
+                    await UniTask.Delay(TimeSpan.FromSeconds(0.8 * attempt), ignoreTimeScale: true);
+                    if (version != _sceneLoadVersion) return;
                 }
-                if (loading.Status != EOperationStatus.Succeeded)
-                    throw new InvalidOperationException($"场景加载失败：{name}，{loading.Error}");
                 if (_scene != null && _scene.IsValid) _scene.Release();
                 _scene = loading;
                 loaded = true;
+                // Scene Awake registers work started by Start, such as the level prefab.
+                // Await it before reporting completion or hiding the loading UI.
+                var initializers = sceneInitializers.ToArray();
+                sceneInitializers.Clear();
+                foreach (var initialize in initializers)
+                {
+                    await initialize();
+                    if (version != _sceneLoadVersion) return;
+                }
+                await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
+                if (version != _sceneLoadVersion) return;
                 if (AutoUnloadUnusedOnSceneLoaded)
                     UnloadUnusedAssetsAsync().Forget(Debug.LogException);
                 ReportProgress(progress, 1f);

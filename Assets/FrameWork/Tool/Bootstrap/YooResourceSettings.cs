@@ -12,22 +12,18 @@ namespace FrameWork
         [LabelText("资源包名称")] public string packageName = "DefaultPackage";
         [LabelText("编辑器模拟模式")] public bool editorSimulate = true;
         [LabelText("运行模式")] public YooPlayerMode playerMode = YooPlayerMode.Offline;
-        [Tooltip("正式环境资源完整 URL，支持 {platform}、{client}、{package}。未定义 FRAMEWORK_TEST 时使用。")]
+        [Tooltip("可选。Host 模式下在加载资源前查询 /api/bootstrap/access。留空按 FRAMEWORK_TEST 选择资源环境。")]
+        [LabelText("渠道查询地址")] public string playerAccessServerUrl = "";
+        [Tooltip("正式环境资源完整 URL，支持 {platform}、{client}、{package}。")]
         [LabelText("正式资源地址")] public string remoteUrl = "";
         [LabelText("正式备用资源地址")] public string fallbackRemoteUrl = "";
-        [Tooltip("定义 FRAMEWORK_TEST 时使用的测试环境资源 URL；留空会报错，不会回退到正式环境。")]
+        [Tooltip("体验服或 FRAMEWORK_TEST 使用的测试环境资源 URL，留空会报错。")]
         [LabelText("测试资源地址")] public string testRemoteUrl = "";
         [LabelText("测试备用资源地址")] public string testFallbackRemoteUrl = "";
 
-#if FRAMEWORK_TEST
-        public const string EnvironmentName = "测试";
-        public string ActiveRemoteUrl => testRemoteUrl;
-        public string ActiveFallbackRemoteUrl => testFallbackRemoteUrl;
-#else
-        public const string EnvironmentName = "正式";
-        public string ActiveRemoteUrl => remoteUrl;
-        public string ActiveFallbackRemoteUrl => fallbackRemoteUrl;
-#endif
+        public static string EnvironmentName => PlayerAccessBootstrap.IsTrialServer ? "测试" : "正式";
+        public string ActiveRemoteUrl => PlayerAccessBootstrap.IsTrialServer ? testRemoteUrl : remoteUrl;
+        public string ActiveFallbackRemoteUrl => PlayerAccessBootstrap.IsTrialServer ? testFallbackRemoteUrl : fallbackRemoteUrl;
         [Tooltip("留空时向文件系统请求包版本。")]
         [LabelText("固定资源版本")] public string packageVersion = "";
         [LabelText("超时时间（秒）")] [Min(1)] public int timeoutSeconds = 60;

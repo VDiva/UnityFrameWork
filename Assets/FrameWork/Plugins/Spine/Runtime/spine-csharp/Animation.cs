@@ -1643,6 +1643,9 @@ namespace Spine {
 			Slot[] slots = skeleton.slots.Items;
 			if (!attachment.IsTimelineActive(slots, slotIndex, appliedPose)) return;
 			int[] timelineSlots = attachment.TimelineSlots;
+            // NaN causes Search to select the last frame, which has no successor.
+            if (float.IsNaN(time)) return;
+
 
 			float[] frames = this.frames;
 			if (time < frames[0]) {

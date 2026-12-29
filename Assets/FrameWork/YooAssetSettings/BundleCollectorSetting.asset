@@ -19,7 +19,7 @@ MonoBehaviour:
   - PackageName: DefaultPackage
     PackageDesc: 
     EnableAddressable: 1
-    SupportExtensionless: 1
+    SupportExtensionless: 0
     LocationToLower: 0
     IncludeAssetGUID: 0
     AutoCollectShaders: 1
@@ -33,15 +33,15 @@ MonoBehaviour:
       - CollectPath: Assets/FrameWork/Asset/Dll
         CollectorGUID: 9bb1267447290aa40b755a9535ae4d1c
         CollectorType: 0
-        AddressRuleName: AddressByFileName
+        AddressRuleName: GameResourceAddressRule
         PackRuleName: PackDirectory
-        FilterRuleName: CollectAll
+        FilterRuleName: ActiveChannelDllFilter
         AssetTags: startup
         UserData: 
       - CollectPath: Assets/FrameWork/Asset/Ui
         CollectorGUID: dde363e84a2aa0345aa72c7fd4785c9d
         CollectorType: 0
-        AddressRuleName: AddressByFileName
+        AddressRuleName: GameResourceAddressRule
         PackRuleName: PackDirectory
         FilterRuleName: CollectAll
         AssetTags: startup
@@ -49,7 +49,7 @@ MonoBehaviour:
       - CollectPath: Assets/FrameWork/Asset/Xlsx
         CollectorGUID: 0888191d53b9b944eb8c313bb64175f5
         CollectorType: 0
-        AddressRuleName: AddressByFileName
+        AddressRuleName: GameResourceAddressRule
         PackRuleName: PackDirectory
         FilterRuleName: CollectAll
         AssetTags: startup
@@ -57,7 +57,7 @@ MonoBehaviour:
       - CollectPath: Assets/FrameWork/Asset/Base
         CollectorGUID: a560a3cfab435e74caf03c688f6d4fbc
         CollectorType: 0
-        AddressRuleName: AddressByFileName
+        AddressRuleName: GameResourceAddressRule
         PackRuleName: PackDirectory
         FilterRuleName: CollectAll
         AssetTags: startup

@@ -3,8 +3,22 @@
 ## 程序集边界
 
 - `FrameWork.Bootstrap`：安装包中的固定启动壳，包括启动器、资源初始化/下载、AOT 元数据和 DLL 加载，以及启动进度界面。只能引用 AOT 程序集。
-- `HotUpdate`：唯一的项目业务热更新程序集，定义文件位于 `Assets/FrameWork/HotUpdate.asmdef`。同时包含 Tool 下的 UI、网络、对象池、公共业务与 Scripts 下的游戏代码；不再分为 FrameWork.Runtime 与 HotUpdate 两份 DLL。Bootstrap、Editor 和自带 asmdef 的第三方目录仍由各自程序集管理。
+- `HotUpdate`：项目的主业务热更新程序集，定义文件位于 `Assets/FrameWork/HotUpdate.asmdef`。同时包含 Tool 下的 UI、网络、对象池、公共业务与 Scripts 下的游戏代码；不再分为 FrameWork.Runtime 与 HotUpdate 两份 DLL。Bootstrap、Editor 和自带 asmdef 的第三方目录仍由各自程序集管理。
 - Unity、UniTask、YooAsset、HybridCLR、Pathfinding、LibVLC、Steamworks.NET 等已有独立程序集或原生库的第三方插件与平台 SDK 仍为 AOT。其原生代码与启动依赖不能通过业务 DLL 替换。
+
+## 选择发布渠道
+
+打开 **FrameWork → 框架控制台（工具与双端打包）**。桌面和普通 WebGL 使用 `Default` 渠道，不需要小游戏 SDK。微信或抖音按需安装对应 SDK 和 `Integrations/MiniGame` 中的适配器，配置启动壳的 SDK 程序集引用，再将 Build Settings 切换为 WebGL。控制台会在切换宏前检查依赖。
+
+| 渠道 | WebGL 宏 | 主 DLL 之后加载 | AOT 元数据目录 |
+| --- | --- | --- | --- |
+| 普通 | 不启用微信或抖音宏 | 无平台 DLL | `Aot_Default` |
+| 微信 | `WX_MINIGAME_BUILD` | `Platform_WeChat/HotUpdate.WeChat.dll.bytes` | `Aot_WeChat` |
+| 抖音 | `Dy_MINIGAME_BUILD` | `Platform_DouYin/HotUpdate.DouYin.dll.bytes` | `Aot_DouYin` |
+
+这些目录位于 `Assets/FrameWork/Asset/Dll`。渠道切换会同步 HybridCLR 的热更新程序集，保留额外注册的项目程序集。请等待 Unity 完成重编译后再检查基线。控制台中的版本宏 Debug / Release 和资源环境 FRAMEWORK_TEST 分开设置。
+
+每个平台和渠道的基线保存到 `ProjectSettings/FrameWorkReleaseBaseline_<平台>_<渠道>.json`。切换渠道时恢复对应基线的客户端 ID、DLL 清单、AOT 清单及 `ProjectSettings/ChannelBaselines` 下保存的 HybridCLR 生成文件。首次启用渠道或检测到客户端输入变化时，请准备新基线并重新构建安装包。仅在基线有效时使用“更换新 ID”复用 AOT，随后仍需构建新安装包并发布对应资源。
 
 ## 第一次迁移
 

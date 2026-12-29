@@ -159,7 +159,7 @@ namespace FrameWork
         /// </summary>
         public static TimeData IntervalCallAsTime(float time, float intervalTime, Action call, bool ignoreTimeScale = false)
         {
-            return CreateTimer(true, time, intervalTime, call, -1, ignoreTimeScale);
+            return CreateTimer(true, intervalTime, time, call, -1, ignoreTimeScale);
         }
 
         /// <summary>

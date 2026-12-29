@@ -19,6 +19,9 @@ namespace YooAsset
             Done,
         }
 
+        private const int DefaultRequestTimeoutSeconds = 45;
+        private const int DefaultMaxRetryCount = 5;
+
         private readonly LoadWebArchiveBundleOptions _options;
         private readonly DownloadRetryController _downloadRetryController;
         private IDownloadBytesRequest _downloadBytesRequest;
@@ -30,8 +33,8 @@ namespace YooAsset
         {
             _options = options;
 
-            // 注意：网络原因失败后，重新尝试直到成功
-            _downloadRetryController = new DownloadRetryController(int.MaxValue, options.DownloadRetryPolicy);
+            // 网络抖动时按策略退避重试；超过上限后返回失败并由 ResourceManager 清理，确保后续请求可重新发起下载。
+            _downloadRetryController = new DownloadRetryController(DefaultMaxRetryCount, options.DownloadRetryPolicy);
         }
         protected override void InternalStart()
         {
@@ -77,7 +80,7 @@ namespace YooAsset
                 string url = _options.DownloadUrlPolicy.SelectUrl(_options.CandidateUrls);
                 var args = new DownloadDataRequestArgs(
                     url: url,
-                    timeout: 0,
+                    timeout: DefaultRequestTimeoutSeconds,
                     watchdogTimeout: _options.WatchdogTimeout);
                 _downloadBytesRequest = _options.DownloadBackend.CreateBytesRequest(args);
                 _downloadBytesRequest.SendRequest();

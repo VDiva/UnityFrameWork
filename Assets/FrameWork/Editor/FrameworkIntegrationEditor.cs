@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -25,19 +26,28 @@ namespace FrameWork.Editor
         public const string BootScenePath = "Assets/FrameWork/Scenes/Boot.unity";
         public const string DllDirectory = "Assets/FrameWork/Asset/Dll";
 
+        internal static void SyncHotUpdateAssemblyDefinitions()
+        {
+            var settings = HybridCLRSettings.instance;
+            var active = FrameworkHotUpdateLayout.GetActiveHotUpdateAsmdefs();
+            // 仅替换本框架维护的程序集，保留项目单独接入的热更新程序集。
+            settings.hotUpdateAssemblyDefinitions = (settings.hotUpdateAssemblyDefinitions ?? Array.Empty<AssemblyDefinitionAsset>())
+                .Where(a => a != null && a.name != "FrameWork.Runtime" &&
+                    !FrameworkHotUpdateLayout.KnownHotUpdateAssemblyNames.Contains(a.name))
+                .Concat(active).Distinct().ToArray();
+            settings.hotUpdateAssemblies = (settings.hotUpdateAssemblies ?? Array.Empty<string>())
+                .Where(n => !FrameworkHotUpdateLayout.KnownHotUpdateAssemblyNames.Contains(n) && n != "FrameWork.Runtime")
+                .ToArray();
+            HybridCLRSettings.Save();
+        }
+
         [MenuItem("FrameWork/HybridCLR/配置热更新程序集和启动场景")]
         public static void Configure()
         {
-            var hot = AssetDatabase.LoadAssetAtPath<AssemblyDefinitionAsset>("Assets/FrameWork/HotUpdate.asmdef");
-            if (hot == null) throw new InvalidOperationException("HotUpdate.asmdef 尚未导入，请等 Unity 编译完成。");
             var settings = HybridCLRSettings.instance;
             settings.enable = true;
             settings.useGlobalIl2cpp = false;
-            settings.hotUpdateAssemblyDefinitions = (settings.hotUpdateAssemblyDefinitions ?? Array.Empty<AssemblyDefinitionAsset>())
-                .Where(a => a != null && a.name != "FrameWork.Runtime")
-                .Concat(new[] { hot }).Distinct().ToArray();
-            settings.hotUpdateAssemblies = (settings.hotUpdateAssemblies ?? Array.Empty<string>())
-                .Where(n => n != "HotUpdate" && n != "FrameWork.Runtime").ToArray();
+            SyncHotUpdateAssemblyDefinitions();
             settings.outputLinkFile = "FrameWork/Generated/HybridCLR/link.xml";
             settings.outputAOTGenericReferenceFile = "FrameWork/Generated/HybridCLR/AOTGenericReferences.cs";
             settings.hybridclrRepoURL = "https://github.com/focus-creative-games/hybridclr";
@@ -69,7 +79,14 @@ namespace FrameWork.Editor
             // 安装包只包含启动场景；业务场景必须在 YooAsset 中加载，避免提前引用热更新脚本。
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(BootScenePath, true) };
             FrameworkHotUpdateLayout.ValidateBootScene();
-            AssetDatabase.SaveAssets();
+            SaveBootSettingsIfDirty();
+        }
+
+        private static void SaveBootSettingsIfDirty()
+        {
+            var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(BootSettingsPath);
+            if (boot != null)
+                AssetDatabase.SaveAssetIfDirty(boot);
         }
 
         [MenuItem("FrameWork/HybridCLR/安装项目本地解释器")]
@@ -104,10 +121,12 @@ namespace FrameWork.Editor
             {
                 string source = Path.Combine(SettingsUtil.GetHotUpdateDllsOutputDirByTarget(target), dll);
                 if (!File.Exists(source)) throw new FileNotFoundException("热更新编译未产生 DLL", source);
-                File.Copy(source, Path.Combine(DllDirectory, dll + ".bytes"), true);
+                string destination = Path.Combine(DllDirectory, FrameworkHotUpdateLayout.GetHotUpdateDllRelativePath(dll));
+                Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                File.Copy(source, destination, true);
             }
             EditorUtility.SetDirty(boot);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(boot);
             AssetDatabase.Refresh();
         }
 
@@ -122,13 +141,39 @@ namespace FrameWork.Editor
                 .Concat(new[] { "mscorlib.dll", "System.dll", "System.Core.dll", "UniTask.dll", "FrameWork.Bootstrap.dll" })
                 .Where(dll => !FrameworkHotUpdateLayout.AssemblyNames().Contains(Path.GetFileNameWithoutExtension(dll)))
                 .Distinct().ToArray();
+
+            string channel = FrameworkHotUpdateLayout.GetActiveChannel();
+            string aotDir = Path.Combine(DllDirectory, FrameworkHotUpdateLayout.GetAotDirectoryName(channel));
+            string prefix = FrameworkHotUpdateLayout.GetAotAssetPrefix(channel);
+            Directory.CreateDirectory(aotDir);
+
+            // 仅清理当前渠道 AOT 目录内的过期文件，不触碰其他渠道（如微信/抖音）的 AOT 目录和热更 DLL。
+            var expectedFiles = new HashSet<string>(dlls.Select(d => prefix + d + ".bytes"), StringComparer.OrdinalIgnoreCase);
+            foreach (string existing in Directory.GetFiles(aotDir, prefix + "*.dll.bytes"))
+            {
+                if (!expectedFiles.Contains(Path.GetFileName(existing)))
+                {
+                    File.Delete(existing);
+                    if (File.Exists(existing + ".meta")) File.Delete(existing + ".meta");
+                }
+            }
+
             string root = SettingsUtil.GetAssembliesPostIl2CppStripDir(EditorUserBuildSettings.activeBuildTarget);
-            foreach (string dll in dlls) File.Copy(Path.Combine(root, dll), Path.Combine(DllDirectory, dll + ".bytes"), true);
+            var aotAddresses = new string[dlls.Length];
+            for (int i = 0; i < dlls.Length; i++)
+            {
+                string dll = dlls[i];
+                string address = prefix + dll;
+                aotAddresses[i] = address;
+                File.Copy(Path.Combine(root, dll), Path.Combine(aotDir, address + ".bytes"), true);
+            }
+
             var boot = AssetDatabase.LoadAssetAtPath<FrameworkBootSettings>(BootSettingsPath);
-            boot.aotMetadataDlls = dlls;
+            boot.aotMetadataDlls = aotAddresses;
+            // 只有重新生成 AOT 时会走到这里，不能覆盖旧客户端的发布目录。
             boot.clientBuildId = Guid.NewGuid().ToString("N");
             EditorUtility.SetDirty(boot);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(boot);
             AssetDatabase.Refresh();
         }
 

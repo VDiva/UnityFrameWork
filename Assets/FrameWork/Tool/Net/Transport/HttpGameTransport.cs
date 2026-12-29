@@ -57,6 +57,7 @@ namespace FrameWork.Net.Transport
             try
             {
                 using var request = CreatePost("/api/session", Encoding.UTF8.GetBytes("{}"), "application/json", null);
+                double startedAt = Time.realtimeSinceStartupAsDouble;
                 await SendRequestAsync(request, 15);
                 if (ReadyState != WebSocketState.Connecting) return;
 
@@ -64,6 +65,7 @@ namespace FrameWork.Net.Transport
                 token = (string)response["token"];
                 if (string.IsNullOrWhiteSpace(token))
                     throw new InvalidOperationException("服务器返回了空的 HTTP 会话。");
+                SyncServerTime(request, response, startedAt);
                 replaySupported = ((IDictionary)response).Contains("postReplay") &&
                     response["postReplay"].IsBoolean && (bool)response["postReplay"];
                 sequence = 0;
@@ -211,10 +213,13 @@ namespace FrameWork.Net.Transport
                 using var request = CreatePost(path, body, "application/x-protobuf", requestId);
                 try
                 {
+                    double startedAt = Time.realtimeSinceStartupAsDouble;
                     await SendRequestAsync(request, remaining / (attempts - attempt + 1));
                     if (ReadyState != WebSocketState.Open) return;
                     parsingResponse = true;
-                    var response = JsonMapper.ToObject(request.downloadHandler.text)["packets"];
+                    var json = JsonMapper.ToObject(request.downloadHandler.text);
+                    var response = json["packets"];
+                    SyncServerTime(request, json, startedAt);
                     packets = new byte[response.Count][];
                     for (int i = 0; i < packets.Length; i++)
                         packets[i] = Convert.FromBase64String((string)response[i]);
@@ -237,6 +242,22 @@ namespace FrameWork.Net.Transport
                     OnMessage?.Invoke(this, MessageEventArgs.CreateBinary(packet));
                 }
                 return;
+            }
+        }
+
+        private static void SyncServerTime(UnityWebRequest request, JsonData json, double startedAt)
+        {
+            double rtt = Time.realtimeSinceStartupAsDouble - startedAt;
+            if (json != null && json.IsObject && ((IDictionary)json).Contains("serverTimeMs") &&
+                long.TryParse(json["serverTimeMs"]?.ToString(), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out long utcMs))
+            {
+                ServerTime.SyncFromServerUtcMs(utcMs, rtt);
+            }
+            // 旧服务端只返回秒级 HTTP 日期，避免覆盖精度更高的版本/延迟测量。
+            else if (!ServerTime.IsSynced)
+            {
+                ServerTime.TrySyncFromHttpDateHeader(request.GetResponseHeader("Date"), rtt);
             }
         }
 

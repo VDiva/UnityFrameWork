@@ -8,11 +8,6 @@ using UnityEngine.UIElements;
 using UnityEditor.IMGUI.Controls;
 using System.Threading;
 using System;
-// using UnityEditor.iOS.Xcode;
-using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.IO;
 using System.Text;
 using System.Xml;
 
@@ -28,7 +23,7 @@ public class PlayerPrefsEdidtor : EditorWindow
     string vv = "值";
 
     [MenuItem("FrameWork/存档编辑", priority = 1)]
-    static void OpenWindow()
+    public static void OpenWindow()
     {
         var window = GetWindow<PlayerPrefsEdidtor>();
         window.Show();

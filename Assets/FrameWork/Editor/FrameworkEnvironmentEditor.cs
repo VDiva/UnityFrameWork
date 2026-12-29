@@ -7,6 +7,11 @@ namespace FrameWork.Editor
 {
     public static class FrameworkEnvironmentEditor
     {
+        public static void SelectSettings()
+        {
+            Selection.activeObject = Resources.Load<YooResourceSettings>("YooResourceSettings");
+        }
+
         private const string TestDefine = "FRAMEWORK_TEST";
         private const string TestMenu = "FrameWork/运行环境/切换测试版";
         private const string ReleaseMenu = "FrameWork/运行环境/切换正式版";
@@ -47,7 +52,7 @@ namespace FrameWork.Editor
             if (test) next = next.Concat(new[] { TestDefine });
             PlayerSettings.SetScriptingDefineSymbolsForGroup(group, string.Join(";", next));
             AssetDatabase.SaveAssets();
-            Debug.Log($"已将 {group} 切换为{(test ? "测试版（testRemoteUrl）" : "正式版（remoteUrl）")}，等待 Unity 编译完成后再构建或发布。");
+            Debug.Log($"已将 {group} 切换为{(test ? "测试版（testRemoteUrl）" : "正式版（remoteUrl）")}。若配置了玩家渠道查询服务，以查询结果为准。等待 Unity 编译完成后再构建或发布。");
         }
     }
 }

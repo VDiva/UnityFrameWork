@@ -261,13 +261,28 @@ public sealed class SessionSendQueue
                     sentRealtime |= packet.Key.HasValue;
                     bool routeRealtime = packet.Key.HasValue || packet.PreferRealtime;
                     bool allowUnreliable = routeRealtime && packet.MaxAgeMs > 0;
-                    deadline.CancelAfter(_timeout);
                     long sendStarted = Environment.TickCount64;
                     // 发送必须支持取消；发生超时后直接中止连接，不再继续发后续可靠包。
-                    await _send(data, packet.Type, routeRealtime, allowUnreliable, deadline.Token);
+                    // 同步完成的发送（如 KCP 不可靠快路径）跳过 CancelAfter，避免冲击全局 TimerQueue。
+                    Task sendTask = _send(data, packet.Type, routeRealtime, allowUnreliable, deadline.Token);
+                    if (!sendTask.IsCompleted)
+                    {
+                        deadline.CancelAfter(_timeout);
+                        try
+                        {
+                            await sendTask;
+                        }
+                        finally
+                        {
+                            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                        }
+                    }
+                    else
+                    {
+                        await sendTask;
+                    }
                     Interlocked.Increment(ref _sentPackets);
                     deadline.Token.ThrowIfCancellationRequested();
-                    deadline.CancelAfter(Timeout.InfiniteTimeSpan);
                     long finished = Environment.TickCount64;
                     Interlocked.Exchange(ref _lastQueueWaitMs, sendStarted - packet.QueuedAt);
                     Interlocked.Exchange(ref _lastWriteMs, finished - sendStarted);

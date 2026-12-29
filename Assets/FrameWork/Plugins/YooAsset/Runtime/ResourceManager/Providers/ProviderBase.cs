@@ -315,7 +315,7 @@ namespace YooAsset
         /// </summary>
         public void TryUnloadBundle()
         {
-            if (_resourceManager.AutoUnloadBundleWhenUnused)
+            if (_resourceManager.AutoUnloadBundleWhenUnused || Status == EOperationStatus.Failed)
             {
                 _resourceManager.TryUnloadUnusedAsset(MainAssetInfo, 10);
             }

@@ -53,6 +53,7 @@ namespace WebSocketDemo.Transport
             var tickTask = RunKcpTickLoopAsync(stoppingToken);
             try
             {
+                long lastErrorLogTick = Environment.TickCount64 - 5000;
                 while (!stoppingToken.IsCancellationRequested)
                 {
                     SocketReceiveFromResult received;
@@ -71,7 +72,12 @@ namespace WebSocketDemo.Transport
                     }
                     catch (SocketException ex)
                     {
-                        Console.WriteLine($"KCP UDP receive error: {ex.SocketErrorCode}");
+                        long nowTick = Environment.TickCount64;
+                        if (nowTick - lastErrorLogTick >= 5000)
+                        {
+                            lastErrorLogTick = nowTick;
+                            Console.WriteLine($"KCP UDP receive error: {ex.SocketErrorCode}");
+                        }
                         continue;
                     }
 

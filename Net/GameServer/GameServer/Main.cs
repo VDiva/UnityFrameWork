@@ -4,6 +4,7 @@ using WebSocketDemo.Transport;
 
 var builder = WebApplication.CreateBuilder(args);
 WeChatLoginService.Configure(builder.Configuration);
+DouYinLoginService.Configure(builder.Configuration);
 ServerVersionProtocol.Configure(builder.Configuration);
 ReplicationSettings.Configure(builder.Configuration);
 builder.Services.AddHostedService<DirtyUserSaveService>();

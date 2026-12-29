@@ -11,23 +11,16 @@ public sealed class RoomSharedValueManager
     private const int MaxKeysPerRoom = 128;
     private const long MaxDelta = 1_000_000_000;
     private const long MaxStoredValue = 1_000_000_000_000_000;
-    private readonly ConcurrentDictionary<StateKey, State> _states = new();
+    private readonly ConcurrentDictionary<RoomKey, ConcurrentDictionary<string, State>> _rooms = new();
 
     public static RoomSharedValueManager Instance { get; } = new();
 
-    private readonly record struct StateKey(string ServerId, uint RoomId, string Key);
+    private readonly record struct RoomKey(string ServerId, uint RoomId);
     private readonly record struct State(long Value, ulong Version);
 
-    private bool CanInsertKey(string serverId, uint roomId, StateKey key)
+    private static bool CanInsertKey(ConcurrentDictionary<string, State> roomStates, string key)
     {
-        if (_states.ContainsKey(key)) return true;
-        int count = 0;
-        foreach (StateKey existing in _states.Keys)
-        {
-            if (existing.RoomId == roomId && existing.ServerId == serverId && ++count >= MaxKeysPerRoom)
-                return false;
-        }
-        return true;
+        return roomStates.ContainsKey(key) || roomStates.Count < MaxKeysPerRoom;
     }
 
     private static long AddSaturated(long current, long delta)
@@ -50,10 +43,10 @@ public sealed class RoomSharedValueManager
 
         string serverId = ServerScope.Normalize(sender.ServerId);
         uint roomId = sender.NetworkRoomId;
-        var stateKey = new StateKey(serverId, roomId, key);
-        if (!CanInsertKey(serverId, roomId, stateKey)) return;
-        State updated = _states.AddOrUpdate(
-            stateKey,
+        var roomStates = _rooms.GetOrAdd(new RoomKey(serverId, roomId), _ => new ConcurrentDictionary<string, State>(StringComparer.Ordinal));
+        if (!CanInsertKey(roomStates, key)) return;
+        State updated = roomStates.AddOrUpdate(
+            key,
             _ => new State(BoundTimer(key, request.Delta), 1),
             (_, old) => new State(BoundTimer(key, AddSaturated(old.Value, request.Delta)), unchecked(old.Version + 1)));
 
@@ -75,10 +68,10 @@ public sealed class RoomSharedValueManager
 
         string serverId = ServerScope.Normalize(sender.ServerId);
         uint roomId = sender.NetworkRoomId;
-        var stateKey = new StateKey(serverId, roomId, key);
-        if (!CanInsertKey(serverId, roomId, stateKey)) return;
-        State updated = _states.AddOrUpdate(
-            stateKey,
+        var roomStates = _rooms.GetOrAdd(new RoomKey(serverId, roomId), _ => new ConcurrentDictionary<string, State>(StringComparer.Ordinal));
+        if (!CanInsertKey(roomStates, key)) return;
+        State updated = roomStates.AddOrUpdate(
+            key,
             _ => new State(request.Value, 1),
             (_, old) => new State(request.Value, unchecked(old.Version + 1)));
 
@@ -91,10 +84,12 @@ public sealed class RoomSharedValueManager
         string serverId = ServerScope.Normalize(receiver.ServerId);
         uint roomId = receiver.NetworkRoomId;
 
-        foreach ((StateKey key, State state) in _states)
+        if (!_rooms.TryGetValue(new RoomKey(serverId, roomId), out var roomStates))
+            return;
+
+        foreach ((string key, State state) in roomStates)
         {
-            if (key.RoomId != roomId || key.ServerId != serverId) continue;
-            await receiver.SendBinaryAsync(CreateUpdate(key.Key, state).ToByteArray());
+            await receiver.SendBinaryAsync(CreateUpdate(key, state).ToByteArray());
         }
     }
 
@@ -108,12 +103,13 @@ public sealed class RoomSharedValueManager
         uint roomId = sender.NetworkRoomId;
         var updates = new List<(string Key, State State)>();
 
-        foreach (StateKey key in _states.Keys)
+        if (_rooms.TryGetValue(new RoomKey(serverId, roomId), out var roomStates))
         {
-            if (key.RoomId != roomId || key.ServerId != serverId) continue;
-
-            if (_states.TryRemove(key, out State old))
-                updates.Add((key.Key, new State(0, checked(old.Version + 1))));
+            foreach (var entry in roomStates)
+            {
+                if (roomStates.TryRemove(entry.Key, out State old))
+                    updates.Add((entry.Key, new State(0, checked(old.Version + 1))));
+            }
         }
 
         foreach ((string key, State state) in updates)
@@ -129,9 +125,7 @@ public sealed class RoomSharedValueManager
     public void RemoveRoom(string? serverId, uint roomId)
     {
         string normalizedServerId = ServerScope.Normalize(serverId);
-        foreach (StateKey key in _states.Keys)
-            if (key.RoomId == roomId && key.ServerId == normalizedServerId)
-                _states.TryRemove(key, out _);
+        _rooms.TryRemove(new RoomKey(normalizedServerId, roomId), out _);
     }
 
     private static bool IsBattleTimer(string key) => key is "LevelTime" or "BattleElapsedTime";
@@ -158,5 +152,4 @@ public sealed class RoomSharedValueManager
             }
         };
     }
-
 }

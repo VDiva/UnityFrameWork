@@ -82,11 +82,25 @@ namespace FancyScrollView
             count = Mathf.Max(0, count);
             bindItem = bindAction;
             clickItem = clickAction;
+            Context.TotalCount = count;
 
             var indices = new List<int>(count);
             for (int i = 0; i < count; i++)
                 indices.Add(i);
             UpdateContents(indices);
+        }
+
+        /// <summary>视口初始可容纳的元素数量（按整行计，含半露出的行）。</summary>
+        public int GetInitialVisibleItemCount()
+        {
+            var viewport = cellContainer == null ? null : cellContainer.parent as RectTransform;
+            if (viewport == null)
+                return 0;
+            bool vertical = GetComponent<Scroller>().ScrollDirection == ScrollDirection.Vertical;
+            float viewSize = vertical ? viewport.rect.height : viewport.rect.width;
+            float lineSize = (vertical ? cellSize.y : cellSize.x) + Mathf.Max(0f, vertical ? cellSpacing.y : cellSpacing.x);
+            int lines = Mathf.CeilToInt(Mathf.Max(0f, viewSize - paddingHead) / Mathf.Max(1f, lineSize));
+            return Mathf.Max(1, lines) * Mathf.Max(1, startAxisCellCount);
         }
 
         public void RefreshVisible()
@@ -115,7 +129,7 @@ namespace FancyScrollView
             return firstCell == null ? null : firstCell.gameObject;
         }
 
-        public void ScrollTo(int index, float duration = -1f, float alignment = -1f,
+        public new void ScrollTo(int index, float duration = -1f, float alignment = -1f,
             Action onComplete = null)
         {
             if (DataCount == 0)
@@ -126,7 +140,7 @@ namespace FancyScrollView
             base.ScrollTo(index, time, Ease.OutCubic, align, onComplete);
         }
 
-        public void JumpTo(int index, float alignment = -1f)
+        public new void JumpTo(int index, float alignment = -1f)
         {
             if (DataCount == 0)
                 return;
@@ -181,15 +195,22 @@ namespace FancyScrollView
                 preview.enabled = false;
                 preview.gameObject.SetActive(true);
 
-                bool fromRight = startCorner is CommonGridStartCorner.UpperRight or
-                    CommonGridStartCorner.LowerRight;
+                bool center = startCorner is CommonGridStartCorner.UpperCenter or
+                    CommonGridStartCorner.LowerCenter;
                 bool fromLower = startCorner is CommonGridStartCorner.LowerLeft or
-                    CommonGridStartCorner.LowerRight;
+                    CommonGridStartCorner.LowerRight or CommonGridStartCorner.LowerCenter;
+                bool fromRight = startCorner is CommonGridStartCorner.UpperRight or
+                    CommonGridStartCorner.LowerRight ||
+                    (scrollDirection == ScrollDirection.Horizontal &&
+                     startCorner == CommonGridStartCorner.LowerCenter);
                 float crossCellSize = scrollDirection == ScrollDirection.Vertical
                     ? cellSize.x : cellSize.y;
                 float crossViewportSize = scrollDirection == ScrollDirection.Vertical
                     ? previewViewport.rect.width : previewViewport.rect.height;
-                float crossPosition = -crossViewportSize * 0.5f + crossCellSize * 0.5f +
+                float crossStart = center
+                    ? -(crossCount * crossCellSize + (crossCount - 1) * startAxisSpacing) * 0.5f
+                    : -crossViewportSize * 0.5f;
+                float crossPosition = crossStart + crossCellSize * 0.5f +
                                       cross * (crossCellSize + startAxisSpacing);
                 if ((scrollDirection == ScrollDirection.Vertical && fromRight) ||
                     (scrollDirection == ScrollDirection.Horizontal && fromLower))

@@ -109,9 +109,10 @@ public sealed class NetworkRoomObjectManager
             roomObject.EquipmentDrop = request.EquipmentDrop.Clone();
             roomObject.EquipmentDrop.Id = Guid.NewGuid().ToString("N");
             roomObject.EquipmentRollRequired =
-                NetworkRoomManager.Instance.TryGetRoomData(roomObject.RoomId, out var room) &&
-                room.HighQualityEquipmentRoll &&
-                quality >= (room.EquipmentRollMinQuality == 0 ? 3 : room.EquipmentRollMinQuality);
+                NetworkRoomManager.Instance.TryGetEquipmentRollConfig(
+                    roomObject.RoomId, out bool highQualityRoll, out int minQuality) &&
+                highQualityRoll &&
+                quality >= minQuality;
         }
         if (!AddObject(objectId, roomObject)) return;
 

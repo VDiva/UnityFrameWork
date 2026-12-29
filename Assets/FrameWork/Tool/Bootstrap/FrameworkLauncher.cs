@@ -101,7 +101,7 @@ namespace FrameWork
         {
             if (_launch != null) return _launch.Task;
             var completion = _launch = new UniTaskCompletionSource();
-            SetPanelVisible(true);
+            SetPanelVisible(ProgressChanged == null);
             _failed = false;
             _canRetry = false;
             LaunchCore(completion, forceLoadDllInEditor).Forget();
@@ -116,52 +116,51 @@ namespace FrameWork
                 if (settings == null) throw new InvalidOperationException("缺少 FrameworkBootSettings，请执行初始化菜单。");
                 ReportProgress(0, "Checking resource version", "初始化资源与版本");
                 await ABMrg.Init();
+                ReportProgress(0.08f, "Downloading resources", "下载基础资源更新");
                 if (settings.downloadBeforeStart)
-                    await ABMrg.DownloadByTagAsync("startup", p => ReportProgress(p * 0.7f, "Downloading resources", "下载基础资源更新"));
+                    await ABMrg.DownloadByTagAsync("startup", p => ReportProgress(0.08f + p * 0.08f, "Downloading resources", "下载基础资源更新"));
                 Assembly entryAssembly = FindLoadedAssembly(settings.entryAssembly);
                 bool useHybridCLR = ShouldUseHybridCLR(settings, entryAssembly, forceLoadDll);
                 Debug.Log($"[Startup] HybridCLR code hot-update {(useHybridCLR ? "ENABLED" : "DISABLED (AOT)")}");
 
                 if (useHybridCLR)
                 {
-                    ReportProgress(0.7f, "Preparing game runtime", "补充 AOT 元数据");
-#if ENABLE_IL2CPP && !UNITY_EDITOR
-                    if (settings.aotMetadataDlls != null)
+                    ReportProgress(0.16f, "Preparing game runtime", "加载游戏程序");
+                    string[] hotDlls = settings.hotUpdateDlls ?? Array.Empty<string>();
+                    var loadedAssemblies = new Assembly[hotDlls.Length];
+                    var hotData = new byte[hotDlls.Length][];
+                    var requests = new List<UniTask>();
+                    // 下载可并行，加载顺序仍由配置决定。单项取完字节就释放，其他项失败也不会泄漏引用。
+                    for (int i = 0; i < hotDlls.Length; i++)
                     {
-                        foreach (string dll in settings.aotMetadataDlls)
-                        {
-                            var asset = await ABMrg.LoadAsync<TextAsset>(dll);
-                            try
-                            {
-                                var code = RuntimeApi.LoadMetadataForAOTAssembly(asset.bytes, HomologousImageMode.SuperSet);
-                                if (code != LoadImageErrorCode.OK && code != LoadImageErrorCode.HOMOLOGOUS_ASSEMBLY_HAS_LOADED)
-                                    throw new InvalidOperationException($"AOT 元数据加载失败：{dll} / {code}");
-                            }
-                            finally { ABMrg.ReleaseAsset<TextAsset>(dll); }
-                        }
+#if UNITY_EDITOR
+                        if (settings.useEditorAssemblies && !forceLoadDll)
+                            loadedAssemblies[i] = FindLoadedAssembly(System.IO.Path.GetFileNameWithoutExtension(hotDlls[i]));
+#endif
+                        if (loadedAssemblies[i] == null)
+                            requests.Add(ReadDllAsync(hotDlls[i], hotData, i));
+                    }
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+                    string[] aotDlls = settings.aotMetadataDlls ?? Array.Empty<string>();
+                    var aotData = new byte[aotDlls.Length][];
+                    for (int i = 0; i < aotDlls.Length; i++)
+                        requests.Add(ReadDllAsync(aotDlls[i], aotData, i));
+#endif
+                    await UniTask.WhenAll(requests);
+                    ReportProgress(0.24f, "Loading game code", "加载热更新程序集");
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+                    for (int i = 0; i < aotDlls.Length; i++)
+                    {
+                        var code = RuntimeApi.LoadMetadataForAOTAssembly(aotData[i], HomologousImageMode.SuperSet);
+                        if (code != LoadImageErrorCode.OK && code != LoadImageErrorCode.HOMOLOGOUS_ASSEMBLY_HAS_LOADED)
+                            throw new InvalidOperationException($"AOT 元数据加载失败：{aotDlls[i]} / {code}");
                     }
 #endif
-                    ReportProgress(0.8f, "Loading game code", "加载热更新程序集");
                     entryAssembly = null;
-                    var loadedAssemblies = new List<Assembly>();
-                    if (settings.hotUpdateDlls != null)
+                    for (int i = 0; i < hotDlls.Length; i++)
                     {
-                        foreach (string dll in settings.hotUpdateDlls)
-                        {
-                            Assembly assembly = null;
-#if UNITY_EDITOR
-                            if (settings.useEditorAssemblies && !forceLoadDll)
-                                assembly = FindLoadedAssembly(System.IO.Path.GetFileNameWithoutExtension(dll));
-#endif
-                            if (assembly == null)
-                            {
-                                var asset = await ABMrg.LoadAsync<TextAsset>(dll);
-                                try { assembly = Assembly.Load(asset.bytes); }
-                                finally { ABMrg.ReleaseAsset<TextAsset>(dll); }
-                            }
-                            if (new AssemblyName(assembly.FullName).Name == settings.entryAssembly) entryAssembly = assembly;
-                            loadedAssemblies.Add(assembly);
-                        }
+                        var assembly = loadedAssemblies[i] ??= Assembly.Load(hotData[i]);
+                        if (assembly.GetName().Name == settings.entryAssembly) entryAssembly = assembly;
                     }
 #if !UNITY_EDITOR
                     // 动态加载 DLL 后 Unity 不会自动执行这些启动回调，需在业务入口前补齐。
@@ -170,7 +169,7 @@ namespace FrameWork
                 }
                 else
                 {
-                    ReportProgress(0.8f, "Loading game code", "使用内置程序集");
+                    ReportProgress(0.24f, "Loading game code", "加载程序集");
                 }
 
                 if (entryAssembly == null)
@@ -179,7 +178,7 @@ namespace FrameWork
                 var method = type?.GetMethod(settings.entryMethod, BindingFlags.Public | BindingFlags.Static,
                     null, Type.EmptyTypes, null);
                 if (method == null) throw new MissingMethodException($"找不到热更新入口 {settings.entryType}.{settings.entryMethod}()");
-                ReportProgress(0.95f, "Starting game", "启动游戏");
+                ReportProgress(0.32f, "Starting game", "启动游戏");
                 object result = method.Invoke(null, null);
                 if (result is UniTask task) await task;
                 else if (result is System.Threading.Tasks.Task standardTask) await standardTask;
@@ -196,11 +195,31 @@ namespace FrameWork
                     ? invocation.InnerException : error;
                 _launch = null;
                 _failed = true;
-                _canRetry = _progress < 0.7f && actual is ABMrg.ResourceOperationException;
+                _canRetry = _progress < 0.24f && (actual is ABMrg.ResourceOperationException ||
+                    actual is Cysharp.Threading.Tasks.UnityWebRequestException ||
+                    actual is InvalidOperationException ||
+                    actual is TimeoutException);
                 _stage = _canRetry ? "Could not check or download resources." : "Game startup failed.";
+                if (LaunchFailed == null)
+                    SetPanelVisible(true);
                 try { LaunchFailed?.Invoke(actual); } catch (Exception callbackError) { Debug.LogException(callbackError); }
                 completion.TrySetException(actual);
             }
+        }
+
+        private static async UniTask ReadDllAsync(string name, byte[][] data, int index)
+        {
+            var asset = await ABMrg.LoadAsync<TextAsset>(name);
+            try { data[index] = asset.bytes; }
+            finally { ABMrg.ReleaseAsset<TextAsset>(name); }
+        }
+
+        [Preserve]
+        public static void ReportStartupProgress(float progress, string stage)
+        {
+            Debug.Log($"[Startup] {stage} at {Time.realtimeSinceStartup:F2}s");
+            if (_instance != null) _instance.ReportProgress(progress, stage, stage);
+            else ProgressChanged?.Invoke(Mathf.Clamp01(progress), stage);
         }
 
         [Preserve]
@@ -252,6 +271,7 @@ namespace FrameWork
             var byPhase = new Dictionary<RuntimeInitializeLoadType, List<MethodInfo>>(phases.Length);
             foreach (var phase in phases) byPhase[phase] = new List<MethodInfo>();
 
+            var attrType = typeof(RuntimeInitializeOnLoadMethodAttribute);
             foreach (var assembly in assemblies)
             {
                 Type[] types;
@@ -261,11 +281,19 @@ namespace FrameWork
 
                 foreach (var t in types)
                 {
-                    if (t == null) continue;
+                    if (t == null || t.IsInterface || t.IsEnum || t.IsGenericTypeDefinition) continue;
+                    // 跳过编译器生成的异步状态机和闭包。
+                    string typeName = t.Name;
+                    if (string.IsNullOrEmpty(typeName) || typeName[0] == '<') continue;
+
                     var methods = t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-                    foreach (var method in methods)
+                    for (int i = 0; i < methods.Length; i++)
                     {
-                        var attr = method.GetCustomAttribute<RuntimeInitializeOnLoadMethodAttribute>();
+                        var method = methods[i];
+                        if (method.IsSpecialName) continue;
+                        var attrs = method.GetCustomAttributes(attrType, false);
+                        if (attrs == null || attrs.Length == 0) continue;
+                        var attr = attrs[0] as RuntimeInitializeOnLoadMethodAttribute;
                         if (attr != null && byPhase.TryGetValue(attr.loadType, out var list))
                             list.Add(method);
                     }

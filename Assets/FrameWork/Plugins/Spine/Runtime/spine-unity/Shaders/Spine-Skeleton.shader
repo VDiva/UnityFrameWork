@@ -5,6 +5,7 @@ Shader "Spine/Skeleton" {
 		[Toggle(_STRAIGHT_ALPHA_INPUT)] _StraightAlphaInput("Straight Alpha Texture", Int) = 1
 		[HideInInspector] _StencilRef("Stencil Reference", Float) = 1.0
 		[HideInInspector][Enum(UnityEngine.Rendering.CompareFunction)] _StencilComp("Stencil Comparison", Float) = 8 // Set to Always as default
+		[HideInInspector] _ClipPlane("Clip Plane", Vector) = (0,0,0,0)
 
 		// Outline properties are drawn via custom editor.
 		[HideInInspector] _OutlineWidth("Outline Width", Range(0,8)) = 3.0
@@ -38,12 +39,15 @@ Shader "Spine/Skeleton" {
 			Name "Normal"
 
 			CGPROGRAM
-			#pragma shader_feature _ _STRAIGHT_ALPHA_INPUT
+			// YooAsset collects shaders separately from materials. Preserve both alpha
+			// workflows so a straight-alpha material cannot fall back to the PMA variant.
+			#pragma multi_compile _ _STRAIGHT_ALPHA_INPUT
 			#pragma vertex vert
 			#pragma fragment frag
 			#include "UnityCG.cginc"
 			#include "CGIncludes/Spine-Common.cginc"
 			sampler2D _MainTex;
+			float4 _ClipPlane;
 
 			struct VertexInput {
 				float4 vertex : POSITION;
@@ -55,6 +59,7 @@ Shader "Spine/Skeleton" {
 				float4 pos : SV_POSITION;
 				float2 uv : TEXCOORD0;
 				float4 vertexColor : COLOR;
+				float localY : TEXCOORD1;
 			};
 
 			VertexOutput vert (VertexInput v) {
@@ -62,11 +67,13 @@ Shader "Spine/Skeleton" {
 				o.pos = UnityObjectToClipPos(v.vertex);
 				o.uv = v.uv;
 				o.vertexColor = PMAGammaToTargetSpace(v.vertexColor);
+				o.localY = v.vertex.y;
 				return o;
 			}
 
 			float4 frag (VertexOutput i) : SV_Target {
 				float4 texColor = tex2D(_MainTex, i.uv);
+				if (_ClipPlane.x > 0.5) clip(i.localY - _ClipPlane.y);
 
 				#if defined(_STRAIGHT_ALPHA_INPUT)
 				texColor.rgb *= texColor.a;

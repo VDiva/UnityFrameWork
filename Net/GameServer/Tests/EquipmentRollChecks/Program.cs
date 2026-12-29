@@ -159,6 +159,8 @@ namespace WebSocketDemo
         public static NetworkRoomManager Instance { get; } = new();
         public bool RollEnabled = true;
         public int MinQuality = 3;
+        public bool TryGetEquipmentRollConfig(uint room, out bool enabled, out int minQuality)
+        { enabled = RollEnabled; minQuality = MinQuality == 0 ? 3 : MinQuality; return true; }
         public bool TryGetRoomData(uint room, out NetworkRoomData data)
         { data = new() { RoomId = room, HighQualityEquipmentRoll = RollEnabled,
             EquipmentRollMinQuality = MinQuality }; return true; }

@@ -54,7 +54,7 @@ namespace FancyScrollView
         {
             get
             {
-                if (!IsContentAlignmentActive(Count) || IsContentFullyVisible(Count) ||
+                if (Count <= 0 || IsContentFullyVisible(Count) ||
                     !TryGetCellExtent(out float leadingExtent, out float extent))
                     return 0f;
                 return Mathf.Max(0f, extent - leadingExtent);
@@ -65,7 +65,7 @@ namespace FancyScrollView
         {
             get
             {
-                if (!IsContentAlignmentActive(Count) || IsContentFullyVisible(Count) ||
+                if (Count <= 0 || IsContentFullyVisible(Count) ||
                     !TryGetCellExtent(out float leadingExtent, out _))
                     return 0f;
                 return Mathf.Max(0f, leadingExtent);
